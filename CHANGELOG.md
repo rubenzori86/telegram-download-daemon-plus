@@ -2,6 +2,16 @@
 
 Aquí se anotan los cambios de cada versión.
 
+## [1.6.2] - 2026-11-30
+
+### Actualizado
+
+- Telethon 1.46.0, humanize 4.17.0 y cryptg 0.6.1.
+
+### Para actualizar
+
+- Desde el bot: botón **Actualizar** (instala las librerías nuevas solo).
+
 ## [1.6.1] - 2026-11-30
 
 ### Corregido
@@ -84,6 +94,7 @@ Aquí se anotan los cambios de cada versión.
 
 - Los enlaces con vista previa de Telegram ya no se tratan como comandos.
 
+[1.6.2]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.6.2
 [1.6.1]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.6.1
 [1.6.0]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.6.0
 [1.5.1]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.5.1

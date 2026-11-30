@@ -165,6 +165,19 @@ class CommandHandlerMixin:
                 else:
                     return None
 
+    def config_menu_content(self):
+        config = {
+            'duplicates': self.duplicates,
+            'workers': self.worker_count,
+            'auto_extract': self.auto_extract,
+            'individual_progress_messages': self.individual_progress_messages,
+            'account_mode': getattr(self, 'account_mode', 'bot'),
+            'auto_rename': getattr(self, 'auto_rename', False),
+            'daily_summary': getattr(self, 'daily_summary_enabled', False),
+            'panel_follow': getattr(self, 'panel_follow', True),
+        }
+        return BotMenu.get_config_menu(config)
+
     async def handle_callback_query(self, event, queue, client):
         """Procesa todos los clics de botones inline del bot."""
         data = event.data.decode('utf-8')
@@ -199,16 +212,7 @@ class CommandHandlerMixin:
                 text, buttons = BotMenu.get_downloads_menu()
                 await event.edit(text, buttons=buttons)
             elif data == 'menu_config':
-                config = {
-                    'duplicates': self.duplicates,
-                    'workers': self.worker_count,
-                    'auto_extract': self.auto_extract,
-                    'individual_progress_messages': self.individual_progress_messages,
-                    'account_mode': getattr(self, 'account_mode', 'bot'),
-                    'auto_rename': getattr(self, 'auto_rename', False),
-                    'daily_summary': getattr(self, 'daily_summary_enabled', False),
-                }
-                text, buttons = BotMenu.get_config_menu(config)
+                text, buttons = self.config_menu_content()
                 await event.edit(text, buttons=buttons)
             elif data == 'menu_config_account':
                 session_path = os.path.join(

@@ -96,6 +96,7 @@ class TelegramDownloadDaemon(
         self.cancelled_links = set()
         self.origin_links = {}
         self.part_message_ids = {}
+        self.panel_follow = True    # mover el menú al final tras cada envío (Ajustes)
 
         self.owner_id = int(args.owner_id) if getattr(args, 'owner_id', None) is not None else None
         self.account_mode = "bot"
@@ -425,6 +426,7 @@ class TelegramDownloadDaemon(
                 panel_task = loop.create_task(self.panel_autorefresh_loop())
                 loop.create_task(self.update_check_loop())
                 loop.create_task(self.ds_monitor_loop(client, self.raw_channel_id))
+                loop.create_task(self.extraction_watch_loop(queue, client, self.raw_channel_id))
                 loop.create_task(self.ask_for_queued(queue))
                 loop.create_task(self.recover_staging(client, self.raw_channel_id))
 

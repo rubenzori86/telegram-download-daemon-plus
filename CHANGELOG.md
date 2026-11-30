@@ -2,6 +2,18 @@
 
 Aquí se anotan los cambios de cada versión.
 
+## [1.6.1] - 2026-11-30
+
+### Corregido
+
+- **Partes que llegan mientras se comprueba:** si la última parte de un archivo terminaba durante la comprobación de las anteriores, el conjunto se quedaba sin extraer para siempre. Ahora se vuelve a mirar en cuanto acaba la comprobación.
+- **Vigilante de extracción:** cada 10 minutos (y al arrancar) busca conjuntos por partes completos que se quedaron sin extraer y los extrae. No repite la prueba de uno incompleto hasta que cambie alguna de sus partes.
+- **Temporada equivocada:** «The Paper 02x07» acababa como 01x07 de otra serie con el mismo nombre. Ahora solo se acepta el capítulo exacto que dice el nombre; si no, pregunta.
+
+### Añadido
+
+- **Ajustes → 📌 Menú al final:** apagado, el menú se queda donde está y no salta al final tras cada envío.
+
 ## [1.6.0] - 2026-11-21
 
 ### Añadido
@@ -72,6 +84,7 @@ Aquí se anotan los cambios de cada versión.
 
 - Los enlaces con vista previa de Telegram ya no se tratan como comandos.
 
+[1.6.1]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.6.1
 [1.6.0]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.6.0
 [1.5.1]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.5.1
 [1.5.0]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.5.0

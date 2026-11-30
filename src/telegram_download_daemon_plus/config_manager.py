@@ -48,6 +48,9 @@ class ConfigManagerMixin:
                     self.auto_rename = config['auto_rename']
                     print(f"✅ Configuración cargada: auto_rename = {self.auto_rename}")
 
+                if 'panel_follow' in config:
+                    self.panel_follow = bool(config['panel_follow'])
+
                 if 'individual_progress_messages' in config:
                     self.individual_progress_messages = config['individual_progress_messages']
                     print(f"✅ Configuración cargada: individual_progress_messages = {self.individual_progress_messages}")
@@ -87,6 +90,7 @@ class ConfigManagerMixin:
                 'auto_rename': getattr(self, 'auto_rename', True),
                 'daily_summary_enabled': getattr(self, 'daily_summary_enabled', True),
                 'individual_progress_messages': getattr(self, 'individual_progress_messages', False),
+                'panel_follow': getattr(self, 'panel_follow', True),
                 'account_mode': getattr(self, 'account_mode', 'bot'),
                 'name_quality': getattr(self, 'name_quality', True),
                 'name_codec': getattr(self, 'name_codec', True),

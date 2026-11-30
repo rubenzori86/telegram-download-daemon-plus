@@ -18,6 +18,11 @@ logger = logging.getLogger(__name__)
 # El contenido descomprimido suele pesar bastante más que los archivos comprimidos;
 # un factor de 3 es conservador y deja margen para archivos de texto muy comprimidos.
 EXTRACTION_DISK_SAFETY_FACTOR = 3
+# Vigilante: busca conjuntos por partes completos que se quedaron sin extraer
+WATCH_FIRST_DELAY = 90          # tras arrancar
+WATCH_INTERVAL = 600            # cada 10 minutos
+WATCH_SETTLE_SECONDS = 120      # las partes tienen que llevar este tiempo sin cambiar
+WATCH_SKIP_DIRS = {'renombrados', 'downloadstation'}
 
 
 class ExtractionManagerMixin:
@@ -344,6 +349,11 @@ class ExtractionManagerMixin:
         if not hasattr(self, 'extracting_sets'):
             self.extracting_sets = {}
         if set_key in self.extracting_sets:
+            # Ya se está comprobando: puede que con menos partes de las que hay ahora.
+            # Se apunta para volver a mirar en cuanto acabe (caso Street Fighter: la
+            # última parte llegó durante la comprobación y nadie volvió a mirar).
+            self._extract_recheck.add(set_key)
+            xlog(f"⏳ '{extracted_label}' ya se está comprobando: lo vuelvo a mirar al acabar", 'info')
             return
 
         xlog(f"🔎 Comprobando '{extracted_label}' antes de extraer ({len(matched_files)} partes)", 'info')
@@ -420,8 +430,11 @@ class ExtractionManagerMixin:
             ok, detail = await self._verify_archive_set(start_file, info, _run_subprocess)
             if not ok:
                 xlog(f"🧩 No se extrae '{extracted_label}': {detail}", 'warning')
-                await self._warn_incomplete_set(set_key, extracted_label, detail, len(matched_files),
-                                                client, peer_channel)
+                # el vigilante no repite la prueba hasta que cambie alguna parte
+                self._extract_failed_sig[(folder, set_key)] = self._set_signature(matched_files)
+                if set_key not in self._extract_recheck:
+                    await self._warn_incomplete_set(set_key, extracted_label, detail, len(matched_files),
+                                                    client, peer_channel)
                 if set_key in self.extracting_sets:
                     del self.extracting_sets[set_key]
                 return
@@ -665,3 +678,87 @@ class ExtractionManagerMixin:
                     pass
             if set_key in self.extracting_sets:
                 del self.extracting_sets[set_key]
+            if set_key in self._extract_recheck:
+                # llegó otra parte mientras se comprobaba: se mira otra vez con lo que hay ahora
+                self._extract_recheck.discard(set_key)
+                if set_key not in self.extracted_sets and os.path.exists(start_file):
+                    xlog(f"🔁 Vuelvo a mirar '{extracted_label}' con las partes que hay ahora", 'info')
+                    asyncio.create_task(self.try_auto_extract(start_file, queue, client, peer_channel))
+
+    # ---------- vigilante: conjuntos completos que se quedaron sin extraer ----------
+    @property
+    def _extract_recheck(self):
+        if not hasattr(self, '_extract_recheck_set'):
+            self._extract_recheck_set = set()
+        return self._extract_recheck_set
+
+    @property
+    def _extract_failed_sig(self):
+        if not hasattr(self, '_extract_failed_sig_map'):
+            self._extract_failed_sig_map = {}
+        return self._extract_failed_sig_map
+
+    @staticmethod
+    def _set_signature(files):
+        sig = []
+        for f in sorted(files):
+            try:
+                st = os.stat(f)
+                sig.append((os.path.basename(f), st.st_size, st.st_mtime_ns))
+            except OSError:
+                sig.append((os.path.basename(f), None, None))
+        return tuple(sig)
+
+    def _scan_pending_sets(self, settle_seconds=WATCH_SETTLE_SECONDS):
+        """Conjuntos por partes que hay en la carpeta de descargas, con sus partes quietas.
+        Solo conjuntos de varias partes de verdad (no un .rar o .zip suelto)."""
+        import time
+        found = {}
+        now = time.time()
+        for root, dirs, files in os.walk(self.download_folder):
+            dirs[:] = [d for d in dirs if not d.startswith('.') and d not in WATCH_SKIP_DIRS
+                       and '_EXTRAIDO' not in d]
+            for f in files:
+                info = self.detect_multipart_set(os.path.join(root, f))
+                if not info:
+                    continue
+                key = (root, info['base'])
+                if key not in found:
+                    found[key] = info
+        sets = []
+        for (root, base), info in found.items():
+            parts = sorted({p for pat in info['parts_patterns'] for p in glob.glob(pat)
+                            if info.get('type') != 'generic_001' or re.search(r'\.\d{3}$', p)})
+            if len(parts) < 2 or not os.path.exists(info['start']):
+                continue
+            try:
+                if any(now - os.path.getmtime(p) < settle_seconds for p in parts):
+                    continue   # todavía se está escribiendo o moviendo alguna parte
+            except OSError:
+                continue
+            sets.append((root, base, info['start'], self._set_signature(parts)))
+        return sets
+
+    async def scan_and_extract(self, queue, client, peer_channel):
+        """Una pasada del vigilante. Devuelve cuántos conjuntos ha intentado."""
+        if not self.auto_extract:
+            return 0
+        tried = 0
+        for root, base, start, sig in await asyncio.to_thread(self._scan_pending_sets):
+            if base in self.extracted_sets or base in getattr(self, 'extracting_sets', {}):
+                continue
+            if self._extract_failed_sig.get((root, base)) == sig:
+                continue   # ya se probó así y estaba incompleto: hasta que cambie algo, no
+            logger.info("🔎 Vigilante: conjunto sin extraer, lo compruebo: %s", base)
+            tried += 1
+            await self.try_auto_extract(start, queue, client, peer_channel)
+        return tried
+
+    async def extraction_watch_loop(self, queue, client, peer_channel):
+        await asyncio.sleep(WATCH_FIRST_DELAY)
+        while True:
+            try:
+                await self.scan_and_extract(queue, client, peer_channel)
+            except Exception as e:
+                logger.warning("Vigilante de extracción: %s", e)
+            await asyncio.sleep(WATCH_INTERVAL)

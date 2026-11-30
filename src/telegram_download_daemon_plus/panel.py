@@ -19,7 +19,7 @@ from .history_manager import KIND_ICON, PENDING_KINDS, fmt_duration, fmt_when, h
 
 logger = logging.getLogger(__name__)
 
-DAEMON_VERSION = "1.6.0"
+DAEMON_VERSION = "1.6.1"
 # Velocidad máxima observada para cuentas sin Premium (Telegram limita por cuenta)
 ACCOUNT_SPEED_NOTE = "≈5 MB/s por cuenta sin Premium"
 
@@ -397,6 +397,14 @@ class PanelMixin:
                 return True
             if await self.handle_update_callback(event, data):
                 return True
+            if data == 'cmd_panel_follow':
+                self.panel_follow = not getattr(self, 'panel_follow', True)
+                self.save_config()
+                await event.answer("El menú se moverá al final" if self.panel_follow
+                                   else "El menú se queda donde está")
+                text, buttons = self.config_menu_content()
+                await self._safe_edit(event, text, buttons)
+                return True
             if data == 'menu_update_check':
                 await event.answer("Buscando en GitHub…")
                 checked = await self.check_for_update()
@@ -459,13 +467,13 @@ class PanelMixin:
                 if action == 'ask':
                     await self.ask_for_pending(entry)
                     await event.answer("Te he preguntado justo debajo")
-                    await self.refresh_sticky_menu()
+                    await self.refresh_sticky_menu(force=True)
                     return True
                 if action == 'link':
                     await self.ask_for_pending(entry, need_link=True)
                     self.awaiting_input = {'key': f"pend_{entry['id']}", 'type': 'link'}
                     await event.answer("Envía el enlace en un mensaje al chat")
-                    await self.refresh_sticky_menu()
+                    await self.refresh_sticky_menu(force=True)
                     return True
                 if action == 'delask':
                     await self._safe_edit(event, f"⚠️ **¿Borrar este archivo?**\n\n`{entry['title']}`\n\nNo se puede deshacer.",

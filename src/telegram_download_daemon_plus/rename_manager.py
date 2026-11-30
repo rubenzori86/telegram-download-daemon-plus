@@ -222,6 +222,12 @@ class RenameManagerMixin:
           3. si no, la búsqueda libre de FileBot, aceptada solo si la serie encontrada
              coincide con el nombre del archivo (sin tildes, espacios ni signos)."""
         name = os.path.basename(file_path)
+        info = series_query(name)
+        # Si el nombre dice temporada y capítulo, solo vale ese capítulo exacto. Caso
+        # «The Paper S02E07»: con --q FileBot elegía The Paper (2008), que solo tiene una
+        # temporada, y lo dejaba como 01x07 sin avisar. Mejor preguntar que colocar mal.
+        expect_ep = (info['season'], info['episode']) if info else None
+        last = {'r': None}
 
         def ok(r):
             return r is not None and r.returncode == 0 and MOVE_RE.search(r.stdout or '')
@@ -229,6 +235,7 @@ class RenameManagerMixin:
         def checked(query, strict, expect_title=None, expect_year=None):
             """Prueba primero (sin mover) y solo mueve si la serie encontrada es la esperada."""
             test = self._filebot_rename_sync(file_path, True, strict=strict, action="test", query=query)
+            last['r'] = test
             m = TEST_RE.search(test.stdout or '')
             if not m:
                 return None
@@ -240,9 +247,15 @@ class RenameManagerMixin:
             if expect_year and year != expect_year:
                 logger.info("Descartado para %s: «%s» no es del año %s", name, show, expect_year)
                 return None
+            code = library.EPISODE_RE.search(os.path.basename(m.group('dst')))
+            if expect_ep and code:
+                got = tuple(int(x) for x in code.group('code').split('x'))
+                if got != expect_ep:
+                    logger.info("Descartado para %s: «%s» es el %dx%02d, no el %dx%02d",
+                                name, show, got[0], got[1], expect_ep[0], expect_ep[1])
+                    return None
             return self._filebot_rename_sync(file_path, True, strict=strict, query=query)
 
-        info = series_query(name)
         if info:
             found = library.find_series(info['name'], None)
             if found:
@@ -255,13 +268,15 @@ class RenameManagerMixin:
                 # la serie está en la biblioteca pero FileBot no la confirma: mejor preguntar
                 return self._filebot_rename_sync(file_path, True, action="test", query=title)
 
-        result = self._filebot_rename_sync(file_path, True)
-        if ok(result) or not info:
+        if not info:
+            return self._filebot_rename_sync(file_path, True)
+        result = checked(None, True)
+        if ok(result):
             return result
         clean = info['clean']
         expect = None if trusted else info['name']
         r = checked(clean, True, expect) or checked(clean, False, expect) or checked(None, False, expect)
-        return r if ok(r) else result
+        return r if ok(r) else last['r']
 
     def _place_sync(self, staged_path, is_episode):
         """Decide el destino en la biblioteca y mueve. Si no se puede, deja el archivo

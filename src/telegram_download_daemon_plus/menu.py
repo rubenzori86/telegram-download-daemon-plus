@@ -87,8 +87,11 @@ class MenuManagerMixin:
             text = text[:3990] + "\n…"
         await self.post_panel(text, buttons, view=view, chat_id=event.chat_id)
 
-    async def refresh_sticky_menu(self, chat_id=None):
-        """Lleva el panel al final del chat (p.ej. tras reenviar un archivo)."""
+    async def refresh_sticky_menu(self, chat_id=None, force=False):
+        """Lleva el panel al final del chat (p.ej. tras reenviar un archivo). Con «Menú al
+        final» apagado en Ajustes solo lo hace si se pide (force) o si no hay panel."""
+        if not force and not getattr(self, 'panel_follow', True) and self.menu_message_id:
+            return
         try:
             if self.active_status_message_id:
                 try:
@@ -338,6 +341,10 @@ class BotMenu:
                               data="cmd_renombrar_" + ("off" if current_config.get('auto_rename') else "on")),
                 Button.inline("🌙 Resumen: " + ("✅" if current_config.get('daily_summary') else "❌"),
                               data="cmd_summary_" + ("off" if current_config.get('daily_summary') else "on"))
+            ],
+            [
+                Button.inline("📌 Menú al final: " + ("✅" if current_config.get('panel_follow', True) else "❌"),
+                              data="cmd_panel_follow")
             ],
             [
                 Button.inline("⚙️ Modo de Cuenta", data="menu_config_account")

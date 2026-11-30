@@ -2,6 +2,16 @@
 
 Aquí se anotan los cambios de cada versión.
 
+## [1.6.3] - 2026-11-30
+
+### Actualizado
+
+- Python 3.15 en la imagen: cryptg 0.6.1 ya tiene versión para ella.
+
+### Para actualizar
+
+- El código se actualiza desde el bot con el botón **Actualizar**. Para pasar a Python 3.15 hay que reconstruir la imagen: `git pull` y `docker compose up -d --build`.
+
 ## [1.6.2] - 2026-11-30
 
 ### Actualizado
@@ -94,6 +104,7 @@ Aquí se anotan los cambios de cada versión.
 
 - Los enlaces con vista previa de Telegram ya no se tratan como comandos.
 
+[1.6.3]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.6.3
 [1.6.2]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.6.2
 [1.6.1]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.6.1
 [1.6.0]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.6.0

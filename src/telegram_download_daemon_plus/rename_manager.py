@@ -469,6 +469,16 @@ class RenameManagerMixin:
                 logger.warning("%s %s no se coloca: %s (queda en %s)", icono, filename, plan['reason'], rel)
                 entry = self.add_history(kind, os.path.basename(final_path), path=final_path, size=size,
                                          guess=('series' if is_episode else 'movie'), reason=plan['reason'])
+                if kind == 'duplicate' and plan.get('existing') and await asyncio.to_thread(
+                        library.same_content, plan['existing'], final_path):
+                    os.remove(final_path)
+                    self.resolve_history_entry(entry['id'], 'idéntico')
+                    logger.info("🟰 %s es idéntico a %s: descarto la copia", filename, plan['existing'])
+                    await self._report(client, peer_channel,
+                                       f"🟰 **Ya lo tenías** en {plan.get('disk', '?')}, idéntico byte a byte: "
+                                       f"descarto la copia\n{emoji} `{os.path.basename(plan['existing'])}`",
+                                       notify_msg, base_text)
+                    return plan['existing']   # ya está en la biblioteca
                 if kind == 'duplicate' and plan.get('existing') and hasattr(self, 'ask_replace'):
                     await self._report(client, peer_channel,
                                        f"♻️ **Ya lo tienes** en {plan.get('disk', '?')} · te pregunto justo debajo si lo reemplazo",

@@ -266,6 +266,22 @@ def _disk_root_of(path):
     return None
 
 
+def same_content(a, b, block=8 * 1024 * 1024):
+    """¿Son el mismo archivo byte a byte? Solo se leen enteros si miden lo mismo."""
+    try:
+        if os.path.getsize(a) != os.path.getsize(b) or os.path.samefile(a, b):
+            return False
+        with open(a, 'rb') as fa, open(b, 'rb') as fb:
+            while True:
+                x, y = fa.read(block), fb.read(block)
+                if x != y:
+                    return False
+                if not x:
+                    return True
+    except OSError:
+        return False
+
+
 def move_to_trash(path):
     """Aparta un archivo de la biblioteca a <disco>/.reemplazados (mismo subvolumen: instantáneo)."""
     root = _disk_root_of(path)

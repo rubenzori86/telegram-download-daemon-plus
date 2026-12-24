@@ -422,6 +422,53 @@ class QuestionsManagerMixin:
                     and other.get('kind') != 'replace'):
                 await self._edit_question(other, "", self._question_buttons(other))
 
+    def open_questions(self):
+        return [q for q in self.media_questions.values() if q.get('answer') is None]
+
+    async def prune_questions(self):
+        """Retira las preguntas cuyo archivo ya no existe (lo movió o borró alguien)."""
+        if not os.path.isdir(self._to_host(self.download_folder)):
+            return 0    # la carpeta no está montada: no se puede saber
+        gone = []
+        for key, q in list(self.media_questions.items()):
+            path = q.get('new_path') or q.get('file')
+            if path and key.startswith(('dup_', 'pend_')) and not os.path.exists(path):
+                gone.append((key, q))
+        for key, q in gone:
+            logger.info("🧹 Pregunta #%s retirada: ya no existe %s", q['id'], q.get('filename'))
+            await self._close_question(key, q)
+        return len(gone)
+
+    async def resend_lost_questions(self):
+        """Vuelve a enviar las preguntas abiertas cuyo mensaje ya no está en el chat (alguien lo
+        borró o vació el chat): sin él no hay forma de contestarlas."""
+        waiting = [q for q in self.open_questions() if q.get('msg_id')]
+        if not waiting:
+            return 0
+        found = await self.client.get_messages(self.raw_channel_id, ids=[q['msg_id'] for q in waiting])
+        alive = {m.id for m in found if m}
+        n = 0
+        for q in waiting:
+            if q['msg_id'] in alive:
+                continue
+            replace = q.get('kind') == 'replace'
+            msg = await self.client.send_message(
+                self.raw_channel_id, q['text'] if replace else self._question_text(q),
+                buttons=self._replace_buttons(q['id']) if replace else self._question_buttons(q))
+            q['msg_id'] = msg.id
+            n += 1
+            logger.info("🔁 Pregunta #%s reenviada: su mensaje ya no estaba (%s)", q['id'], q.get('filename'))
+        if n:
+            self._save_questions()
+            await self.refresh_sticky_menu()
+        return n
+
+    @staticmethod
+    def _replace_buttons(i):
+        return [[Button.inline("♻️ Reemplazar", data=f"q_rep_{i}"),
+                 Button.inline("🗑️ Descartar el nuevo", data=f"q_dis_{i}")],
+                [Button.inline("📁 Dejarlo aparte", data=f"q_keep_{i}")]]
+
     async def _close_question(self, key, q):
         if q.get('msg_id'):
             try:
@@ -524,12 +571,9 @@ class QuestionsManagerMixin:
                      f"**El nuevo:**\n   {self._fmt_info(new_info)}  ({diff_txt})\n\n"
                      f"¿Qué quieres hacer?")
         self.media_questions[key] = q
-        i = q['id']
-        buttons = [[Button.inline("♻️ Reemplazar", data=f"q_rep_{i}"),
-                    Button.inline("🗑️ Descartar el nuevo", data=f"q_dis_{i}")],
-                   [Button.inline("📁 Dejarlo aparte", data=f"q_keep_{i}")]]
         try:
-            msg = await self.client.send_message(self.raw_channel_id, q['text'], buttons=buttons)
+            msg = await self.client.send_message(self.raw_channel_id, q['text'],
+                                                 buttons=self._replace_buttons(q['id']))
             q['msg_id'] = msg.id
         except Exception as e:
             logger.warning("No se pudo preguntar por el duplicado %s: %s", new_path, e)

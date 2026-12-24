@@ -2,6 +2,26 @@
 
 Aquí se anotan los cambios de cada versión.
 
+## [1.7.0] - 2026-12-24
+
+### Corregido
+
+- **Partes con otros nombres:** `X_part1.rar`, `X-part01.rar`, `X part1.rar` o `X.parte1.rar` se reconocen como un solo conjunto. También los nombres con corchetes, como `Peli [1080p].part1.rar`.
+- **Extracciones a medias:** lo extraído tiene que medir lo que anunció 7z. Si no, se repite con 7z, y hasta entonces no se borra ninguna parte.
+- **Reintentos desde cero:** tras un corte, una pausa o un reinicio, la descarga sigue donde estaba. Antes cada reintento volvía a empezar y dejaba parciales de varios GB sin borrar.
+- **Parciales mezclados:** dos archivos con el mismo nombre (o `X.7z.001` y `X.7z.002`) ya no pueden continuar uno sobre el parcial del otro.
+- Una descarga solo se da por buena si su tamaño es exacto.
+- Con partes en cola o bajando, no se prueba el conjunto hasta que llega la última.
+- **Cancelar todas** fallaba si había algo en cola.
+- Tras un corte de luz se volvía a bajar la última descarga ya terminada.
+
+### Añadido
+
+- **Descargas aplazadas:** si Telegram falla, la descarga se aparta y se reintenta sola (10 min, 30 min, 1 h, 3 h, 6 h y 12 h) en vez de darse por perdida.
+- **Preguntas perdidas:** si el mensaje de una pregunta sin contestar ya no está en el chat, se vuelve a enviar. Si su archivo ya no existe, se retira. El resumen diario recuerda las que esperan respuesta.
+- **Duplicados idénticos:** si lo descargado es igual byte a byte a lo que ya hay en la biblioteca, se descarta sin preguntar.
+- Los parciales abandonados se borran a los 7 días.
+
 ## [1.6.3] - 2026-11-30
 
 ### Actualizado
@@ -104,6 +124,7 @@ Aquí se anotan los cambios de cada versión.
 
 - Los enlaces con vista previa de Telegram ya no se tratan como comandos.
 
+[1.7.0]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.7.0
 [1.6.3]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.6.3
 [1.6.2]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.6.2
 [1.6.1]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.6.1

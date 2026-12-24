@@ -188,7 +188,9 @@ class HistoryManagerMixin:
         pending = [e for e in events if e['kind'] in PENDING_KINDS]
         failed = [e for e in events if e['kind'] == FAILED]
         downloaded_bytes = sum(e.get('size', 0) for e in events if e['kind'] in (PLACED, DOWNLOADED) or e['kind'] in PENDING_KINDS)
-        if not events:
+        questions = self.open_questions() if hasattr(self, 'open_questions') else []
+        # sin movimiento no se molesta, salvo los domingos si hay preguntas esperando
+        if not events and not (questions and datetime.date.today().weekday() == 6):
             return None
         text = f"🌙 **Resumen del día** · {datetime.date.today().strftime('%d/%m')}\n\n"
         text += f"📥 Descargado: {hsize(downloaded_bytes)}\n"
@@ -202,6 +204,11 @@ class HistoryManagerMixin:
             text += f"\n⚠️ **Pendientes de revisar: {len(pending)}** (Biblioteca → Pendientes)\n"
         if failed:
             text += f"\n❌ **Descargas fallidas: {len(failed)}**\n"
+        if questions:
+            text += f"\n❓ **Esperan tu respuesta ({len(questions)}):**\n"
+            for q in questions[:8]:
+                why = "ya la tienes, ¿reemplazo?" if q.get('kind') == 'replace' else "¿qué es?"
+                text += f"• `{q.get('filename', '?')}` · {why}\n"
         text += "\n💾 " + " · ".join(f"{d['disk']} {hsize(d['free'])}" for d in self.disks_status())
         return text
 
@@ -217,6 +224,13 @@ class HistoryManagerMixin:
                     n, freed = await asyncio.to_thread(library.purge_trash)
                     if n:
                         logger.info("🗑️ Vaciados %s archivos reemplazados (%s)", n, hsize(freed))
+                    if hasattr(self, 'purge_stale_partials'):
+                        n, freed = await asyncio.to_thread(self.purge_stale_partials)
+                        if n:
+                            logger.info("🗑️ Borrados %s parciales abandonados (%s)", n, hsize(freed))
+                    if hasattr(self, 'prune_questions'):
+                        await self.prune_questions()
+                        await self.resend_lost_questions()
                 if not self.daily_summary_enabled:
                     continue
                 if now.hour >= self.daily_summary_hour and self._last_summary_date != today:

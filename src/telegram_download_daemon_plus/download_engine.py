@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import asyncio
 import glob
+import hashlib
 import json
 import logging
 import os
@@ -15,6 +16,23 @@ from .download_media import DownloadMedia
 from .utils import TELEGRAM_DAEMON_TEMP_SUFFIX, get_file_emoji
 
 logger = logging.getLogger(__name__)
+
+CHUNK_SIZE = 512 * 1024
+MAX_STALLS = 5                      # cortes seguidos sin avanzar antes de soltar la descarga
+MIN_PROGRESS = 4 * 1024 * 1024      # avanzar esto entre cortes cuenta como que funciona
+# Si Telegram falla de verdad, la descarga se aparta y se reintenta sola (min)
+DEFER_MINUTES = (10, 30, 60, 180, 360, 720)
+STALE_PARTIAL_DAYS = 7
+
+
+def is_transient_error(e):
+    """¿Es un fallo pasajero de Telegram o de la red (y no de este archivo)?"""
+    if isinstance(e, (asyncio.TimeoutError, TimeoutError, ConnectionError)):
+        return True
+    if type(e).__name__ in ('ServerError', 'RpcCallFailError', 'TimedOutError', 'InterdcCallErrorError',
+                            'InterdcCallRichErrorError', 'RpcMcgetFailError'):
+        return True
+    return bool(re.search(r'Request was unsuccessful|while disconnected|Timeout while fetching', str(e)))
 
 
 class DownloadEngineMixin:
@@ -163,7 +181,7 @@ class DownloadEngineMixin:
             queued_links = []
             while not queue.empty():
                 try:
-                    item = await queue.get_nowait()
+                    item = queue.get_nowait()
                     link = item['download_media'].get_link()
                     queued_links.append(link)
                     self.cancelled_links.add(link)
@@ -174,6 +192,11 @@ class DownloadEngineMixin:
                         message_ids_to_delete.append(item['reply_msg'].id)
                 except asyncio.QueueEmpty:
                     break
+
+            for link in list(self.deferred_items):
+                self.deferred_items.pop(link, None)
+                self.active_and_queued_links.discard(link)
+                queued_count += 1
 
             await asyncio.sleep(0.5)
 
@@ -269,6 +292,119 @@ class DownloadEngineMixin:
             traceback.print_exc()
             return f"❌ Error cancelando todas las descargas: {str(e)}"
 
+    # ---------- descarga que sigue donde se quedó ----------
+    @property
+    def deferred_items(self):
+        """Descargas apartadas porque Telegram fallaba: link -> item."""
+        if not hasattr(self, '_deferred_items'):
+            self._deferred_items = {}
+        return self._deferred_items
+
+    @staticmethod
+    def temp_name_for(message, filename):
+        """Nombre temporal fijo para cada archivo de Telegram (por su ID): al reintentar o tras
+        un reinicio se continúa ese mismo, y nunca otro que solo se llame igual (varios
+        «7.mp4», o X.7z.001 y X.7z.002)."""
+        media = message.media
+        doc = getattr(media, 'document', None) or getattr(media, 'photo', None)
+        key = f"{getattr(doc, 'id', 0)}-{getattr(doc, 'size', 0) or 0}"
+        tag = hashlib.sha1(key.encode()).hexdigest()[:8]
+        name, ext = os.path.splitext(filename)
+        return f"{name}-{tag}{ext}"
+
+    @staticmethod
+    def resume_point(path, size):
+        """Desde qué byte seguir: lo que haya en disco, en trozos completos."""
+        try:
+            have = os.path.getsize(path)
+        except OSError:
+            return 0
+        if not size or have > size:
+            return 0
+        return have if have == size else have - have % CHUNK_SIZE
+
+    async def download_resumable(self, message, path, size, link, callback):
+        """Descarga a path continuando lo que haya. Un corte de Telegram no tira lo bajado: se
+        espera un poco y se sigue. Termina solo si el tamaño es exacto."""
+        stalls = 0
+        while True:
+            start = self.resume_point(path, size)
+            if size and start == size:
+                return
+            error = None
+            try:
+                with open(path, 'r+b' if os.path.exists(path) else 'wb') as f:
+                    f.truncate(start)
+                    f.seek(start)
+                    async for chunk in self.download_client.iter_download(
+                            message.media, offset=start, request_size=CHUNK_SIZE):
+                        if link in self.cancelled_links:
+                            raise Exception("CANCELLED")
+                        f.write(chunk)
+                        await callback(f.tell(), size)
+            except Exception as e:
+                if not is_transient_error(e):
+                    raise
+                error = e
+            have = os.path.getsize(path)
+            if error is None and (not size or have == size):
+                return
+            stalls = 0 if have - start >= MIN_PROGRESS else stalls + 1
+            if stalls >= MAX_STALLS:
+                raise error or Exception(f"descarga incompleta: {have} de {size} bytes")
+            wait = min(5 * 2 ** stalls, 60)
+            logger.warning("Corte bajando %s en %s (%s). Sigo en %ss", os.path.basename(path),
+                           naturalsize(have), error or "terminó antes de tiempo", wait)
+            for _ in range(wait):
+                if link in self.cancelled_links:
+                    raise Exception("CANCELLED")
+                if link in self.paused_links:
+                    raise Exception("PAUSED")
+                await asyncio.sleep(1)
+
+    async def defer_download(self, item, queue, reply_msg, error):
+        """Telegram no responde: se aparta la descarga y se vuelve a poner en cola más tarde."""
+        n = item.get('deferrals', 0)
+        minutes = DEFER_MINUTES[n]
+        item['deferrals'] = n + 1
+        item['retries'] = 0
+        item.pop('started_at', None)
+        link = item['download_media'].get_link()
+        self.deferred_items[link] = item
+        when = time.strftime('%H:%M', time.localtime(time.time() + minutes * 60))
+        try:
+            done = os.path.getsize(item.get('temp_path') or '')
+        except OSError:
+            done = 0
+        logger.warning("Aplazo %s hasta las %s: %s", item.get('filename'), when, error)
+        try:
+            await self.log_reply(reply_msg, f"⏳ **Telegram está fallando.** Lo reintento solo a las {when}\n"
+                                            f"📄 `{item.get('filename')}`\n"
+                                            f"_Llevo {naturalsize(done)} y sigo desde ahí._")
+        except Exception:
+            pass
+
+        async def later():
+            await asyncio.sleep(minutes * 60)
+            if self.deferred_items.pop(link, None) is not None:
+                await queue.put(item)
+        asyncio.create_task(later())
+
+    def purge_stale_partials(self, days=STALE_PARTIAL_DAYS):
+        """Borra parciales abandonados. Solo si no hay nada bajando, en pausa ni aplazado."""
+        if self.active_and_queued_links or self.active_downloads or self.paused_items or self.deferred_items:
+            return 0, 0
+        n = freed = 0
+        for path in glob.glob(os.path.join(glob.escape(self.temp_folder), f"*.{TELEGRAM_DAEMON_TEMP_SUFFIX}")):
+            try:
+                if time.time() - os.path.getmtime(path) > days * 86400:
+                    size = os.path.getsize(path)
+                    os.remove(path)
+                    n, freed = n + 1, freed + size
+            except OSError as e:
+                logger.debug("No se pudo borrar %s: %s", path, e)
+        return n, freed
+
     async def run_worker_loop(self, queue, client, peer_channel):
         """Ejecuta el ciclo de vida de un worker de descarga."""
         worker_id = id(asyncio.current_task())
@@ -312,29 +448,23 @@ class DownloadEngineMixin:
                     asyncio.create_task(self.ensure_question(download_item.get_link(), filename,
                                                              getattr(message, 'message', None)))
 
-                file_name, file_extension = os.path.splitext(filename)
-                random_id = self.get_random_id(8)
-                temp_filename = f"{file_name}-{random_id}{file_extension}"
-
-                temp_filepath = os.path.join(self.temp_folder, "{0}.{1}".format(temp_filename, TELEGRAM_DAEMON_TEMP_SUFFIX))
-
-                partial_file = self.find_best_partial_file(filename)
-                if partial_file:
-                    if os.path.exists(partial_file['filepath']):
-                        temp_filepath = partial_file['filepath']
-                        temp_filename = partial_file['temp_filename']
-                        logger.info("✅ Reanudando descarga parcial: %s desde %s", filename, naturalsize(partial_file['current_size']))
-                    else:
-                        logger.warning("Archivo temporal no existe: %s — Iniciando descarga completa desde cero", partial_file['filepath'])
-                        partial_file = None
-                        self.clean_duplicate_files(filename)
-                else:
-                    self.clean_duplicate_files(filename)
+                size = 0 if hasattr(message.media, 'photo') else message.media.document.size
+                temp_filename = self.temp_name_for(message, filename)
+                temp_filepath = os.path.join(self.temp_folder, f"{temp_filename}.{TELEGRAM_DAEMON_TEMP_SUFFIX}")
+                if any(o is not item and o.get('temp_path') == temp_filepath for o in self.active_downloads.values()):
+                    # el mismo archivo ya lo está bajando otro worker
+                    name, ext = os.path.splitext(temp_filename)
+                    temp_filename = f"{name}-{self.get_random_id(8)}{ext}"
+                    temp_filepath = os.path.join(self.temp_folder, f"{temp_filename}.{TELEGRAM_DAEMON_TEMP_SUFFIX}")
+                item['temp_path'] = temp_filepath
+                initial_progress = self.resume_point(temp_filepath, size)
+                if initial_progress:
+                    logger.info("✅ Reanudando %s desde %s", filename, naturalsize(initial_progress))
 
                 final_filepath_folder = os.path.join(self.download_folder, download_item.destination)
                 final_filepath = os.path.join(final_filepath_folder, filename)
 
-                if self.duplicates == "rename" and (os.path.exists(temp_filepath) or os.path.exists(final_filepath)):
+                if self.duplicates == "rename" and os.path.exists(final_filepath):
                     filename = temp_filename
                     logger.debug("Archivo duplicado detectado, renombrando a: %s", filename)
                 elif self.duplicates == "overwrite" and os.path.exists(final_filepath):
@@ -343,11 +473,6 @@ class DownloadEngineMixin:
                         os.remove(final_filepath)
                     except Exception as e:
                         logger.warning("No se pudo eliminar archivo existente: %s", e)
-
-                if hasattr(message.media, 'photo'):
-                    size = 0
-                else:
-                    size = message.media.document.size
 
                 if reply_msg and self.individual_progress_messages:
                     await self.log_reply(
@@ -359,18 +484,11 @@ class DownloadEngineMixin:
                         reply_msg = None
 
                 real_filename = item['filename']
-                if partial_file:
-                    initial_progress = partial_file['current_size']
-                    if not hasattr(self, 'resume_offsets'):
-                        self.resume_offsets = {}
-                    self.resume_offsets[real_filename] = initial_progress
+                self.resume_offsets[real_filename] = initial_progress
+                getattr(self, 'download_start_time', {}).pop(real_filename, None)
 
-                    download_callback = lambda received, total: self.set_progress(
-                        real_filename, reply_msg, initial_progress + received, total
-                    )
-                else:
-                    initial_progress = 0
-                    download_callback = lambda received, total: self.set_progress(real_filename, reply_msg, received, total)
+                def download_callback(received, total):
+                    return self.set_progress(real_filename, reply_msg, received, total)
 
                 link = download_item.get_link()
                 if link in self.cancelled_links:
@@ -385,53 +503,7 @@ class DownloadEngineMixin:
                     except Exception as e:
                         logger.debug("No se pudo crear mensaje de progreso para reanudación: %s", e)
 
-                CHUNK_SIZE = 512 * 1024
-                downloaded_file = None
-                if partial_file:
-                    logger.info("Reanudando descarga (manual) desde byte %s", initial_progress)
-                    downloaded_bytes_session = 0
-                    try:
-                        with open(temp_filepath, 'ab') as f:
-                            async for chunk in self.download_client.iter_download(
-                                message.media,
-                                offset=initial_progress,
-                                request_size=CHUNK_SIZE,
-                            ):
-                                if link in self.cancelled_links:
-                                    f.close()
-                                    raise Exception("CANCELLED")
-                                f.write(chunk)
-                                downloaded_bytes_session += len(chunk)
-                                await download_callback(downloaded_bytes_session, size)
-                        downloaded_file = temp_filepath
-                    except Exception as e:
-                        if str(e) == "CANCELLED":
-                            raise
-                        logger.warning("Error en reanudación manual, usando descarga normal: %s", e)
-                        downloaded_file = await self.download_client.download_media(message, temp_filepath, progress_callback=download_callback)
-                else:
-                    try:
-                        with open(temp_filepath, 'wb') as f:
-                            async for chunk in self.download_client.iter_download(
-                                message.media,
-                                request_size=CHUNK_SIZE,
-                            ):
-                                if link in self.cancelled_links:
-                                    raise Exception("CANCELLED")
-                                f.write(chunk)
-                                await download_callback(f.tell(), size)
-                        downloaded_file = temp_filepath
-                    except Exception as e:
-                        if str(e) == "CANCELLED":
-                            raise
-                        logger.warning("Error en descarga optimizada, usando descarga normal: %s", e)
-                        downloaded_file = await self.download_client.download_media(message, temp_filepath, progress_callback=download_callback)
-
-                if downloaded_file is None:
-                    if os.path.exists(temp_filepath) and os.path.getsize(temp_filepath) >= size:
-                        downloaded_file = temp_filepath
-                    else:
-                        raise Exception("La descarga manual no se completó.")
+                await self.download_resumable(message, temp_filepath, size, link, download_callback)
 
                 await self.set_progress(item['filename'], reply_msg, size, size)
 
@@ -538,24 +610,6 @@ class DownloadEngineMixin:
                 if hasattr(self, 'resume_offsets') and real_filename in self.resume_offsets:
                     del self.resume_offsets[real_filename]
 
-                if hasattr(self, 'partial_files_cache'):
-                    files_to_remove = []
-                    for partial in self.partial_files_cache.values():
-                        if partial['filename'] == real_filename:
-                            files_to_remove.append(partial['temp_filename'])
-
-                    for temp_filename in files_to_remove:
-                        temp_filepath = os.path.join(self.temp_folder, temp_filename)
-                        try:
-                            if os.path.exists(temp_filepath):
-                                os.remove(temp_filepath)
-                                logger.debug("Archivo temporal eliminado: %s", temp_filename)
-                        except Exception as e:
-                            logger.warning("Error eliminando archivo temporal %s: %s", temp_filename, e)
-
-                    self.partial_files_cache = {k: v for k, v in self.partial_files_cache.items()
-                                                if v['filename'] != real_filename}
-
                 success = True
                 queue.task_done()
                 logger.debug("Worker %s completó trabajo", worker_id)
@@ -623,8 +677,13 @@ class DownloadEngineMixin:
                     queue.task_done()
                     continue
 
+                if is_transient_error(e) and item.get('deferrals', 0) < len(DEFER_MINUTES):
+                    await self.defer_download(item, queue, reply_msg, e)
+                    queue.task_done()
+                    continue
+
                 try:
-                    item['retries'] += 1
+                    item['retries'] = item.get('retries', 0) + 1
                     error_msg = f"Error: {e}. Reintento {item['retries']}/{self.max_retries}."
                     await self.log_reply(reply_msg, error_msg)
                     logger.error("Worker %s - %s", worker_id, error_msg, exc_info=True)
@@ -668,3 +727,6 @@ class DownloadEngineMixin:
                     if should_remove and link_to_remove in self.active_and_queued_links:
                         self.active_and_queued_links.remove(link_to_remove)
                         logger.debug("Link %s eliminado del set de seguimiento.", link_to_remove)
+                    if should_remove and hasattr(self, 'save_queue_to_disk'):
+                        # si no, tras un corte de luz se volvía a bajar lo ya terminado
+                        asyncio.create_task(self.save_queue_to_disk(queue))

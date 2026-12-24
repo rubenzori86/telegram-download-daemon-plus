@@ -1,5 +1,4 @@
 import asyncio
-import glob
 import os
 import re
 import shutil
@@ -8,7 +7,6 @@ import subprocess
 from humanize import naturalsize
 from telethon.tl.types import DocumentAttributeFilename
 
-from .utils import TELEGRAM_DAEMON_TEMP_SUFFIX
 
 import logging
 # Robustez 8: logger de módulo para errores de extracción en producción
@@ -18,6 +16,7 @@ logger = logging.getLogger(__name__)
 # El contenido descomprimido suele pesar bastante más que los archivos comprimidos;
 # un factor de 3 es conservador y deja margen para archivos de texto muy comprimidos.
 EXTRACTION_DISK_SAFETY_FACTOR = 3
+RAR_PART_RE = re.compile(r'^(?P<base>.+?)(?P<sep>[._ -]+)(?P<word>parte?)(?P<num>\d{1,3})\.rar$', re.IGNORECASE)
 # Vigilante: busca conjuntos por partes completos que se quedaron sin extraer
 WATCH_FIRST_DELAY = 90          # tras arrancar
 WATCH_INTERVAL = 600            # cada 10 minutos
@@ -29,129 +28,63 @@ class ExtractionManagerMixin:
     """Lógica de detección y autodescompresión."""
 
     def detect_multipart_set(self, file_path):
-        """Detecta conjuntos multipart y devuelve metadatos para extraer con 7z."""
+        """Detecta conjuntos multipart. Devuelve tipo, nombre base, primera parte y
+        name_re, que reconoce por su nombre todas las partes del mismo conjunto."""
         folder = os.path.dirname(file_path)
         filename = os.path.basename(file_path)
 
-        m = re.match(r"^(?P<base>.+?)\.part(?P<num>\d{1,3})\.rar$", filename, re.IGNORECASE)
+        def info(kind, base, start, tail):
+            return {'type': kind, 'base': base, 'folder': folder, 'start': os.path.join(folder, start),
+                    'name_re': re.compile(re.escape(base) + tail, re.IGNORECASE)}
+
+        # X.part1.rar, y también X_part1.rar, X-part01.rar, X part1.rar, X.parte1.rar
+        m = RAR_PART_RE.match(filename)
         if m:
-            base = m.group('base')
-            candidates = [
-                os.path.join(folder, f"{base}.part1.rar"),
-                os.path.join(folder, f"{base}.part01.rar"),
-                os.path.join(folder, f"{base}.part001.rar"),
-            ]
-            start = next((c for c in candidates if os.path.exists(c)), candidates[0])
-            return {
-                'type': 'rar_part',
-                'base': base,
-                'start': start,
-                'parts_patterns': [os.path.join(folder, f"{base}.part*.rar")],
-            }
+            base, sep, word = m.group('base'), m.group('sep'), m.group('word')
+            tail = re.escape(sep + word) + r'(?P<num>\d{1,3})\.rar$'
+            data = info('rar_part', base, f"{base}{sep}{word}1.rar", tail)
+            for f in self._folder_names(folder):
+                n = data['name_re'].match(f)
+                if n and int(n.group('num')) == 1:
+                    data['start'] = os.path.join(folder, f)
+                    break
+            return data
 
-        if filename.lower().endswith('.rar'):
-            base = filename[:-4]
-            return {
-                'type': 'rar_rNN',
-                'base': base,
-                'start': os.path.join(folder, f"{base}.rar"),
-                'parts_patterns': [
-                    os.path.join(folder, f"{base}.rar"),
-                    os.path.join(folder, f"{base}.r??"),
-                ],
-            }
-        m = re.match(r"^(?P<base>.+?)\.r(?P<num>\d{2})$", filename, re.IGNORECASE)
+        m = re.match(r"^(?P<base>.+?)\.(?:rar|r\d{2})$", filename, re.IGNORECASE)
         if m:
-            base = m.group('base')
-            return {
-                'type': 'rar_rNN',
-                'base': base,
-                'start': os.path.join(folder, f"{base}.rar"),
-                'parts_patterns': [
-                    os.path.join(folder, f"{base}.rar"),
-                    os.path.join(folder, f"{base}.r??"),
-                ],
-            }
+            return info('rar_rNN', m.group('base'), f"{m.group('base')}.rar", r'\.(?:rar|r\d{2})$')
 
-        m = re.match(r"^(?P<base>.+?)\.7z\.(?P<num>\d{3})$", filename, re.IGNORECASE)
+        m = re.match(r"^(?P<base>.+?)\.7z\.\d{3}$", filename, re.IGNORECASE)
         if m:
-            base = m.group('base')
-            return {
-                'type': '7z_001',
-                'base': base,
-                'start': os.path.join(folder, f"{base}.7z.001"),
-                'parts_patterns': [os.path.join(folder, f"{base}.7z.*")],
-            }
+            return info('7z_001', m.group('base'), f"{m.group('base')}.7z.001", r'\.7z\.\d{3}$')
 
-        if filename.lower().endswith('.zip'):
-            base = filename[:-4]
-            return {
-                'type': 'zip_z01',
-                'base': base,
-                'start': os.path.join(folder, f"{base}.zip"),
-                'parts_patterns': [
-                    os.path.join(folder, f"{base}.zip"),
-                    os.path.join(folder, f"{base}.z??"),
-                ],
-            }
-        m = re.match(r"^(?P<base>.+?)\.z(?P<num>\d{2})$", filename, re.IGNORECASE)
+        m = re.match(r"^(?P<base>.+?)\.(?:zip|z\d{2})$", filename, re.IGNORECASE)
         if m:
-            base = m.group('base')
-            return {
-                'type': 'zip_z01',
-                'base': base,
-                'start': os.path.join(folder, f"{base}.zip"),
-                'parts_patterns': [
-                    os.path.join(folder, f"{base}.zip"),
-                    os.path.join(folder, f"{base}.z??"),
-                ],
-            }
+            return info('zip_z01', m.group('base'), f"{m.group('base')}.zip", r'\.(?:zip|z\d{2})$')
 
-        # Detectar archivos .zip.001, .zip.002, etc.
-        m = re.match(r"^(?P<base>.+?)\.zip\.(?P<num>\d{3})$", filename, re.IGNORECASE)
+        m = re.match(r"^(?P<base>.+?)\.zip\.\d{3}$", filename, re.IGNORECASE)
         if m:
-            base = m.group('base')
-            return {
-                'type': 'zip_001',
-                'base': base,
-                'start': os.path.join(folder, f"{base}.zip.001"),
-                'parts_patterns': [os.path.join(folder, f"{base}.zip.[0-9][0-9][0-9]")],
-            }
+            return info('zip_001', m.group('base'), f"{m.group('base')}.zip.001", r'\.zip\.\d{3}$')
 
-        m = re.match(r"^(?P<base>.+?)\.(?P<num>\d{3})$", filename, re.IGNORECASE)
-        if m and not filename.lower().endswith('.7z.001') and not filename.lower().endswith('.zip.001') and not re.search(r"\.z\d{2}$", filename, re.IGNORECASE):
-            base = m.group('base')
-            # Robustez 7: verificar que existe al menos una segunda parte antes de clasificar como
-            # multipart genérico. Un único .001 sin .002 podría ser un nombre de archivo o versión,
-            # no necesariamente un set comprimido particionado.
-            folder = os.path.dirname(file_path)
-            second_part = os.path.join(folder, f"{base}.002")
-            if not os.path.exists(second_part):
-                return None
-            return {
-                'type': 'generic_001',
-                'base': base,
-                'start': os.path.join(folder, f"{base}.001"),
-                'parts_patterns': [os.path.join(folder, f"{base}.*")],
-            }
-
-        # Catch-all para extensiones compuestas: .iso.001, .mkv.001, .exe.gz.001,
-        # .tar.gz.001, .tar.bz2.001, .tar.xz.001, etc.
-        # El regex es greedy (.+) para que base capture todo antes del .NNN final.
-        m = re.match(r"^(?P<base>.+\.[a-z0-9]+)\.\d{3}$", filename, re.IGNORECASE)
-        if m:
-            base = m.group('base')
-            second_part = os.path.join(folder, f"{base}.002")
-            if not os.path.exists(second_part):
-                return None
-            return {
-                'type': 'generic_001',
-                'base': base,
-                'start': os.path.join(folder, f"{base}.001"),
-                'parts_patterns': [os.path.join(folder, f"{base}.*")],
-            }
-
+        # Genérico: X.001, X.iso.001, X.mkv.001... Solo si hay al menos una segunda parte: un
+        # único .001 puede ser parte del nombre y no un conjunto.
+        m = re.match(r"^(?P<base>.+)\.\d{3}$", filename, re.IGNORECASE)
+        if m and os.path.exists(os.path.join(folder, f"{m.group('base')}.002")):
+            return info('generic_001', m.group('base'), f"{m.group('base')}.001", r'\.\d{3}$')
         return None
+
+    @staticmethod
+    def _folder_names(folder):
+        try:
+            return sorted(os.listdir(folder or '.'))
+        except OSError:
+            return []
+
+    def _set_files(self, info):
+        """Partes del conjunto que hay en su carpeta. Por nombre y no con glob: los corchetes
+        de «Peli [1080p].part1.rar» son comodines para glob y no encontraba nada."""
+        return [os.path.join(info['folder'], f) for f in self._folder_names(info['folder'])
+                if info['name_re'].match(f)]
 
     def _all_needed_parts_present(self, info):
         return os.path.exists(info['start'])
@@ -170,6 +103,9 @@ class ExtractionManagerMixin:
         out = (res.stdout or '') if res else ''
         if res is not None and res.returncode == 0 and 'Everything is Ok' in out:
             vols = re.search(r'^Volumes = (\d+)', out, re.M)
+            sizes = re.findall(r'^Size:\s+(\d+)\s*$', out, re.M)
+            self._archive_meta[start_file] = {'volumes': int(vols.group(1)) if vols else None,
+                                              'size': int(sizes[-1]) if sizes else None}
             return True, f"{vols.group(1)} volúmenes" if vols else "prueba correcta"
         missing = re.findall(r'Missing volume\s*:\s*(\S.*)', out)
         if missing:
@@ -188,6 +124,25 @@ class ExtractionManagerMixin:
             except FileNotFoundError:
                 pass
         return False, "la prueba del archivo ha fallado (puede que falten partes)"
+
+    @property
+    def _archive_meta(self):
+        """Lo que dijo 7z al probar cada archivo: cuántos volúmenes y qué tamaño tiene dentro."""
+        if not hasattr(self, '_archive_meta_map'):
+            self._archive_meta_map = {}
+        return self._archive_meta_map
+
+    @staticmethod
+    def _tree_size(folder):
+        return sum(os.path.getsize(os.path.join(r, f)) for r, _d, fs in os.walk(folder) for f in fs)
+
+    def _parts_to_delete(self, info, matched_files):
+        """Partes que se pueden borrar tras extraer: solo si 7z ha leído tantos volúmenes como
+        archivos hay. Si no, son archivos distintos con nombres parecidos."""
+        volumes = self._archive_meta.get(info['start'], {}).get('volumes')
+        if volumes == len(matched_files) or (volumes is None and info['type'] != 'rar_part'):
+            return matched_files
+        return [info['start']] if volumes in (None, 1) else []
 
     async def _warn_incomplete_set(self, set_key, label, detail, parts, client, peer_channel):
         """Avisa una sola vez por conjunto de que no se descomprime."""
@@ -269,36 +224,33 @@ class ExtractionManagerMixin:
             except Exception:
                 pass
 
-        patterns = info['parts_patterns']
         base_name = info['base']
         matched_files = []
         total_bytes = 0
 
-        for pattern in patterns:
-            if glob.glob(pattern + "." + TELEGRAM_DAEMON_TEMP_SUFFIX):
-                xlog(f"⏳ multipart: Hay descargas temporales activas para '{base_name}'. Esperando...", 'debug')
-                return
+        def same_set(item):
+            return bool(info['name_re'].match(item.get('filename') or ''))
 
+        # Si quedan partes por bajar no se prueba todavía: la última lo dispara.
         temp_list = []
-        found_in_queue = False
         while not queue.empty():
-            item = await queue.get()
-            temp_list.append(item)
-            if item.get('filename') and any(re.search(p.replace('*', '.*'), item['filename'], re.I) for p in patterns):
-                found_in_queue = True
-
+            temp_list.append(queue.get_nowait())
         for item in temp_list:
-            await queue.put(item)
-
-        if found_in_queue:
+            queue.put_nowait(item)
+        if any(same_set(item) for item in temp_list):
             xlog(f"⏳ multipart: Hay partes de '{base_name}' en la cola. Esperando...", 'debug')
             return
+        busy = list(self.active_downloads.values()) + list(getattr(self, 'deferred_items', {}).values())
+        if any(same_set(item) and item.get('filename') != os.path.basename(file_path) for item in busy):
+            xlog(f"⏳ multipart: Aún se está bajando otra parte de '{base_name}'. Esperando...", 'debug')
+            return
 
-        for active_item in self.active_downloads.values():
-            active_filename = active_item.get('filename')
-            if active_filename and any(re.search(p.replace('*', '.*'), active_filename, re.I) for p in patterns):
-                xlog(f"⏳ multipart: Otro worker está descargando una parte de '{base_name}'. Esperando...", 'debug')
-                return
+        if info['type'] == 'rar_part' and not os.path.exists(info['start']):
+            # No está la parte 1 ni viene de camino. Puede ser un RAR suelto que solo se llame
+            # así («Boda Parte 2.rar»): se prueba solo.
+            name = os.path.basename(file_path)
+            info = {'type': 'rar_single', 'base': name[:-4], 'folder': folder, 'start': file_path,
+                    'name_re': re.compile(re.escape(name) + '$', re.IGNORECASE)}
 
         if not self._all_needed_parts_present(info):
             xlog(f"⚠️ Aún no están todas las partes físicas para: {file_path}", 'debug')
@@ -333,19 +285,8 @@ class ExtractionManagerMixin:
                 xlog(f"Error borrando mensajes residuales: {e}", 'warning')
             return
 
-        # Smart Detection: Check if all parts are present
-        matched_files = []
-        for pattern in info['parts_patterns']:
-            for f in glob.glob(pattern):
-                # Para tipos generic_001 (incluidas extensiones compuestas), filtrar
-                # solo archivos que terminen en exactamente 3 dígitos
-                if info.get('type') == 'generic_001':
-                    if re.search(r'\.\d{3}$', f):
-                        matched_files.append(f)
-                else:
-                    matched_files.append(f)
-        matched_files = sorted(set(matched_files))
-        
+        matched_files = self._set_files(info)
+
         if not hasattr(self, 'extracting_sets'):
             self.extracting_sets = {}
         if set_key in self.extracting_sets:
@@ -428,6 +369,8 @@ class ExtractionManagerMixin:
         start_extract_msg = None
         try:
             ok, detail = await self._verify_archive_set(start_file, info, _run_subprocess)
+            if not ok and info['type'] == 'rar_single':
+                detail = "falta la primera parte"
             if not ok:
                 xlog(f"🧩 No se extrae '{extracted_label}': {detail}", 'warning')
                 # el vigilante no repite la prueba hasta que cambie alguna parte
@@ -439,6 +382,11 @@ class ExtractionManagerMixin:
                     del self.extracting_sets[set_key]
                 return
             xlog(f"✅ '{extracted_label}' comprobado y completo ({detail})", 'info')
+            # la última parte puede haber llegado mientras se probaba: 7z ya la ha leído
+            matched_files = self._set_files(info)
+            matched_names = {os.path.basename(p) for p in matched_files}
+            total_bytes = sum(os.path.getsize(p) for p in matched_files)
+            self._extract_recheck.discard(set_key)
             if hasattr(self, '_incomplete_warned'):
                 self._incomplete_warned.discard(set_key)
 
@@ -449,7 +397,7 @@ class ExtractionManagerMixin:
                 self.extracted_sets.add(set_key)
                 if self.clean_parts_after_extract:
                     removed = 0
-                    for p in matched_files:
+                    for p in self._parts_to_delete(info, matched_files):
                         try:
                             os.remove(p)
                             removed += 1
@@ -561,6 +509,20 @@ class ExtractionManagerMixin:
                         except FileNotFoundError:
                             xlog("❌ 'unar' no está disponible", 'error')
 
+                # unrar-free y unar dicen «OK» aunque se queden a medias: manda el tamaño que
+                # vio 7z al probar el archivo.
+                expected = self._archive_meta.get(start_file, {}).get('size')
+                if result.returncode == 0 and expected:
+                    got = await asyncio.to_thread(self._tree_size, tmp_target)
+                    if got != expected:
+                        xlog(f"⚠️ Extraídos {got} bytes y deberían ser {expected}: repito con 7z", 'warning')
+                        await asyncio.to_thread(shutil.rmtree, tmp_target, True)
+                        os.makedirs(tmp_target, exist_ok=True)
+                        result = await _run_subprocess(["7z", "x", "-aoa", "-y", f"-o{tmp_target}", start_file])
+                        got = await asyncio.to_thread(self._tree_size, tmp_target)
+                        if result.returncode == 0 and got != expected:
+                            result = subprocess.CompletedProcess(args=[], returncode=2, stdout="tamaño incorrecto")
+
                 if result.returncode == 0:
                     xlog("✅ Extracción completada exitosamente", 'info')
                     try:
@@ -617,12 +579,18 @@ class ExtractionManagerMixin:
 
                     if self.clean_parts_after_extract:
                         removed = 0
-                        for p in matched_files:
+                        deletable = self._parts_to_delete(info, matched_files)
+                        if len(deletable) != len(matched_files):
+                            xlog(f"⚠️ Hay {len(matched_files)} archivos y 7z solo usó otros: no borro los que sobran", 'warning')
+                        for p in deletable:
                             try:
                                 os.remove(p)
                                 removed += 1
                             except Exception as e:
                                 xlog(f"No se pudo eliminar parte {p}: {e}", 'warning')
+                        # Sin partes ya no hay nada que saltarse. Si se vuelve a bajar el mismo
+                        # conjunto es a propósito: antes se borraba por «residual».
+                        self.extracted_sets.discard(set_key)
                         xlog(f"🧹 Partes locales eliminadas: {removed}", 'debug')
 
                     try:
@@ -727,8 +695,7 @@ class ExtractionManagerMixin:
                     found[key] = info
         sets = []
         for (root, base), info in found.items():
-            parts = sorted({p for pat in info['parts_patterns'] for p in glob.glob(pat)
-                            if info.get('type') != 'generic_001' or re.search(r'\.\d{3}$', p)})
+            parts = self._set_files(info)
             if len(parts) < 2 or not os.path.exists(info['start']):
                 continue
             try:

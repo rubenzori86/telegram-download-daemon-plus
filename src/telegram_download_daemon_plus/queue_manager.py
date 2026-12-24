@@ -156,73 +156,6 @@ class QueueManagerMixin:
         else:
             print("✅ Cache limpio: todos los archivos existen")
 
-    def find_best_partial_file(self, filename):
-        """Encuentra el archivo parcial más completo para un archivo dado."""
-        print(f"DEBUG: find_best_partial_file buscando: '{filename}'")
-
-        if not hasattr(self, 'partial_files_cache'):
-            print("DEBUG: No hay cache de archivos parciales")
-            return None
-
-        print(f"DEBUG: Cache tiene {len(self.partial_files_cache)} archivos")
-        matching_files = []
-
-        filename_base = os.path.splitext(filename)[0]
-        print(f"DEBUG: Nombre base a buscar: '{filename_base}'")
-
-        for partial_name, partial in self.partial_files_cache.items():
-            print(f"DEBUG: Comparando '{partial_name}' con '{filename_base}'")
-            if partial['filename'] == filename_base:
-                if os.path.exists(partial['filepath']):
-                    matching_files.append(partial)
-                    print(f"DEBUG: ¡Coincidencia encontrada! {partial_name}")
-                else:
-                    print(f"DEBUG: Archivo temporal no existe: {partial['filepath']}")
-                    del self.partial_files_cache[partial_name]
-                    print(f"DEBUG: Eliminado del cache: {partial_name}")
-
-        print(f"DEBUG: Archivos coincidentes encontrados: {len(matching_files)}")
-
-        if matching_files:
-            best_file = max(matching_files, key=lambda x: x['current_size'])
-            print(f"✅ Archivo parcial seleccionado: {best_file['temp_filename']} ({naturalsize(best_file['current_size'])})")
-            return best_file
-
-        print("DEBUG: No se encontraron archivos coincidentes")
-        return None
-
-    def clean_duplicate_files(self, filename):
-        """Limpia archivos duplicados del mismo archivo base."""
-        try:
-            if os.path.exists(self.temp_folder):
-                files_to_remove = []
-                for temp_filename in os.listdir(self.temp_folder):
-                    if temp_filename.endswith('.' + TELEGRAM_DAEMON_TEMP_SUFFIX):
-                        base_name = temp_filename[:-len('.' + TELEGRAM_DAEMON_TEMP_SUFFIX)]
-                        parts = base_name.rsplit('-', 1)
-                        if len(parts) == 2:
-                            original_name = parts[0]
-                            if original_name == filename:
-                                filepath = os.path.join(self.temp_folder, temp_filename)
-                                file_size = os.path.getsize(filepath)
-                                files_to_remove.append((temp_filename, file_size))
-
-                if len(files_to_remove) > 1:
-                    print(f"Encontrados {len(files_to_remove)} archivos duplicados para {filename}")
-                    files_to_remove.sort(key=lambda x: x[1], reverse=True)
-                    for temp_filename, file_size in files_to_remove[1:]:
-                        filepath = os.path.join(self.temp_folder, temp_filename)
-                        try:
-                            os.remove(filepath)
-                            print(f"Archivo duplicado eliminado: {temp_filename} ({naturalsize(file_size)})")
-                        except Exception as e:
-                            print(f"Error eliminando archivo duplicado {temp_filename}: {e}")
-
-                    print(f"Archivo principal mantenido: {files_to_remove[0][0]} ({naturalsize(files_to_remove[0][1])})")
-
-        except Exception as e:
-            print(f"Error limpiando archivos duplicados: {e}")
-
     async def clean_partial_cache(self):
         """Limpia manualmente el cache de archivos parciales."""
         try:
@@ -352,7 +285,8 @@ class QueueManagerMixin:
                 await queue.put(await temp_queue.get())
 
             # las pausadas también se guardan: tras un reinicio vuelven a la cola
-            active_items = list(self.active_downloads.values()) + list(getattr(self, 'paused_items', {}).values())
+            active_items = (list(self.active_downloads.values()) + list(getattr(self, 'paused_items', {}).values())
+                            + list(getattr(self, 'deferred_items', {}).values()))
             all_items_to_save = {item['download_media'].get_link(): item for item in queue_items}
             all_items_to_save.update({item['download_media'].get_link(): item for item in active_items})
 

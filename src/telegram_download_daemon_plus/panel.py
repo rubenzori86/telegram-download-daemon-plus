@@ -19,7 +19,7 @@ from .history_manager import KIND_ICON, PENDING_KINDS, fmt_duration, fmt_when, h
 
 logger = logging.getLogger(__name__)
 
-DAEMON_VERSION = "1.6.3"
+DAEMON_VERSION = "1.7.0"
 # Velocidad máxima observada para cuentas sin Premium (Telegram limita por cuenta)
 ACCOUNT_SPEED_NOTE = "≈5 MB/s por cuenta sin Premium"
 
@@ -117,6 +117,12 @@ class PanelMixin:
                 text += f"• {short(it.get('filename') or it['download_media'].get_link())}\n"
             if len(queued) > 6:
                 text += f"• … y {len(queued) - 6} más\n"
+            text += "\n"
+        deferred = list(getattr(self, 'deferred_items', {}).values())
+        if deferred:
+            text += f"⏳ **Aplazadas: Telegram falla ({len(deferred)})**\n"
+            for it in deferred[:4]:
+                text += f"• {short(it.get('filename') or '?')}\n"
             text += "\n"
         if paused:
             text += f"⏸️ **Pausadas ({len(paused)})**\n"

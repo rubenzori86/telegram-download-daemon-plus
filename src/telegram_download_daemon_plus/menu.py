@@ -162,7 +162,8 @@ class MenuManagerMixin:
         for q in getattr(self, 'media_questions', {}).values():
             if q.get('msg_id'):
                 keep.add(q['msg_id'])
-        items = list(self.active_downloads.values()) + list(getattr(self, 'paused_items', {}).values())
+        items = (list(self.active_downloads.values()) + list(getattr(self, 'paused_items', {}).values())
+                 + list(getattr(self, 'deferred_items', {}).values()))
         q = getattr(self, 'current_queue', None)
         if q is not None:
             items += list(q._queue)

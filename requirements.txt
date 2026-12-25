@@ -6,4 +6,4 @@ pycparser==3.12
 rsa==4.9.1
 telethon==1.46.0
 humanize==4.17.0
-pymediainfo==7.0.1
+pymediainfo==8.0.0

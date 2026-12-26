@@ -3,12 +3,21 @@ import asyncio
 import json
 import logging
 import os
+import time
 
 logger = logging.getLogger(__name__)
 
 # Marcas de botones que identifican un mensaje como menú del bot (para la limpieza)
 MENU_CALLBACK_PREFIXES = (b"menu_", b"cmd_", b"pend_")
 STATUS_PREFIXES = ("⚡ **Descargas activas**", "⚡ Descargas activas")
+
+
+# El panel se mueve una vez por tanda: tras unos segundos sin archivos nuevos, o como mucho al
+# cabo de BATCH_MAX. Los bots solo pueden mandar unos 20 mensajes por minuto a un grupo.
+BATCH_QUIET = 2.5
+BATCH_MAX = 15
+STALE_RETRY = 60        # segundos entre intentos de borrar paneles que no se dejaron borrar
+STALE_TRIES = 10
 
 
 class MenuManagerMixin:
@@ -25,6 +34,9 @@ class MenuManagerMixin:
         self.panel_view = 'main'
         self._panel_last_text = None
         self._panel_lock = asyncio.Lock()
+        self._stale_panels = []     # [chat, mensaje, intentos]: paneles pendientes de borrar
+        self._stale_last_try = 0
+        self._batch = None          # tanda de archivos en curso
 
     # ---------- persistencia ----------
     @property
@@ -37,13 +49,15 @@ class MenuManagerMixin:
                 st = json.load(f)
             self.menu_message_id = st.get('menu_message_id')
             self.menu_chat_id = st.get('menu_chat_id')
+            self._stale_panels = [list(p) for p in st.get('stale_panels', []) if len(p) == 3]
         except (OSError, ValueError):
             pass
 
     def _save_ui_state(self):
         try:
             with open(self._ui_state_file, 'w', encoding='utf-8') as f:
-                json.dump({'menu_message_id': self.menu_message_id, 'menu_chat_id': self.menu_chat_id}, f)
+                json.dump({'menu_message_id': self.menu_message_id, 'menu_chat_id': self.menu_chat_id,
+                           'stale_panels': self._stale_panels}, f)
         except OSError as e:
             logger.debug("No se pudo guardar el estado del panel: %s", e)
 
@@ -54,26 +68,77 @@ class MenuManagerMixin:
         return self.main_menu_content()
 
     # ---------- publicar / mover el panel ----------
-    async def _delete_panel(self):
-        if self.menu_message_id and self.menu_chat_id:
+    async def _discard_panel(self, chat_id, message_id):
+        """Borra un panel viejo. Si no se puede, lo apunta para reintentarlo."""
+        try:
+            await self.client.delete_messages(chat_id, [message_id], revoke=True)
+        except Exception as e:
+            logger.debug("No se pudo borrar el panel anterior: %s", e)
+            self._stale_panels = (self._stale_panels + [[chat_id, message_id, 0]])[-50:]
+
+    async def retry_stale_panels(self):
+        if not self._stale_panels or time.time() - self._stale_last_try < STALE_RETRY:
+            return
+        self._stale_last_try = time.time()
+        for entry in list(self._stale_panels):
+            chat_id, message_id, tries = entry
             try:
-                await self.client.delete_messages(self.menu_chat_id, [self.menu_message_id], revoke=True)
+                if (chat_id, message_id) != (self.menu_chat_id, self.menu_message_id):
+                    await self.client.delete_messages(chat_id, [message_id], revoke=True)
+                self._stale_panels.remove(entry)
             except Exception as e:
-                logger.debug("No se pudo borrar el panel anterior: %s", e)
-        self.menu_message_id = None
+                logger.debug("El panel %s sigue sin poder borrarse: %s", message_id, e)
+                entry[2] = tries + 1
+                if entry[2] >= STALE_TRIES:
+                    self._stale_panels.remove(entry)
+        self._save_ui_state()
 
     async def post_panel(self, text, buttons, view='main', chat_id=None):
-        """Borra el panel anterior y publica el nuevo al final del chat."""
+        """Publica el panel al final del chat y borra el anterior. En ese orden: si Telegram no
+        deja publicar, se conserva el que había."""
         chat_id = chat_id or self.raw_channel_id
         async with self._panel_lock:
-            await self._delete_panel()
-            msg = await self.client.send_message(chat_id, text, buttons=buttons)
+            old_chat, old_id = self.menu_chat_id, self.menu_message_id
+            msg = await self.client.send_message(chat_id, text, buttons=buttons, silent=True)
             self.menu_message_id = msg.id
             self.menu_chat_id = chat_id
             self.panel_view = view
             self._panel_last_text = text
+            if old_id and old_chat:
+                await self._discard_panel(old_chat, old_id)
             self._save_ui_state()
             return msg
+
+    def schedule_panel_refresh(self, chat_id=None):
+        """Llamar por cada archivo encolado: el panel se mueve una sola vez por tanda."""
+        now = time.monotonic()
+        if self._batch is not None:
+            self._batch.update(last=now, chat=chat_id, count=self._batch['count'] + 1)
+            return
+        self._batch = {'first': now, 'last': now, 'chat': chat_id, 'count': 1}
+        self._batch_task = asyncio.create_task(self._finish_batch())
+
+    async def _finish_batch(self):
+        batch = self._batch
+        while True:
+            wait = min(batch['last'] + BATCH_QUIET, batch['first'] + BATCH_MAX) - time.monotonic()
+            if wait <= 0:
+                break
+            await asyncio.sleep(wait)
+        self._batch = None
+        if getattr(self, 'panel_follow', True) or not self.menu_message_id:
+            await self.refresh_sticky_menu(batch['chat'])
+            return
+        # con el panel quieto hace falta otra señal de que se han recibido
+        n = batch['count']
+        try:
+            msg = await self.client.send_message(
+                batch['chat'] or self.raw_channel_id,
+                f"✅ {n} archivo{'s' if n != 1 else ''} en cola", silent=True)
+            await asyncio.sleep(5)
+            await msg.delete()
+        except Exception as e:
+            logger.debug("No se pudo confirmar la tanda: %s", e)
 
     async def show_in_panel(self, event, text, buttons=None, view='other'):
         """Muestra el resultado de un comando de texto dentro del panel y borra el comando."""
@@ -120,18 +185,16 @@ class MenuManagerMixin:
             old_id, old_chat = self.menu_message_id, self.menu_chat_id
             self.menu_message_id = event.message_id
             self.menu_chat_id = event.chat_id
+            if old_id and old_chat:
+                await self._discard_panel(old_chat, old_id)
             self._save_ui_state()
-            if old_id and old_id != event.message_id:
-                try:
-                    await self.client.delete_messages(old_chat, [old_id], revoke=True)
-                except Exception:
-                    pass
 
     # ---------- autorefresco ----------
     async def panel_autorefresh_loop(self):
         while True:
             try:
                 await asyncio.sleep(max(5, self.update_frequency))
+                await self.retry_stale_panels()
                 if not self.menu_message_id or self.panel_view not in ('main', 'downloads'):
                     continue
                 if not self.active_downloads and not self._panel_last_text_has_activity():

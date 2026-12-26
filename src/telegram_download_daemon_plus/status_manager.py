@@ -28,6 +28,18 @@ class StatusManagerMixin:
             if "message not found" not in str(e).lower() and "message to edit not found" not in str(e).lower():
                 logger.debug("No se pudo editar mensaje de progreso: %s", e)
 
+    async def notice(self, message, text):
+        """Aviso que el usuario tiene que ver: edita el mensaje de la descarga o, si no lo hay,
+        manda uno nuevo al canal."""
+        if message is not None:
+            await self.log_reply(message, text)
+            return
+        logger.info(text)
+        try:
+            await self.client.send_message(self.raw_channel_id, text)
+        except Exception as e:
+            logger.warning("No se pudo enviar el aviso: %s", e)
+
     async def set_progress(self, filename, message, received, total):
         """Actualiza el progreso de descarga y programa la actualización de la UI."""
         link = ""
@@ -115,9 +127,10 @@ class StatusManagerMixin:
             self._last_file_ui_update = {}
 
         last_file_update = self._last_file_ui_update.get(filename, 0)
-        if (current_time - last_file_update) >= self.update_frequency:
+        # Con varias descargas se reparten las ediciones: el límite de Telegram es por chat
+        if (current_time - last_file_update) >= self.update_frequency * max(1, len(self.active_downloads)):
             self._last_file_ui_update[filename] = current_time
-            if message is not None:
+            if message is not None and self.individual_progress_messages:
                 async def _safe_edit(msg_target, text_content):
                     try:
                         await self.log_reply(msg_target, text_content)

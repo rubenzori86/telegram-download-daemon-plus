@@ -136,6 +136,17 @@ class TelegramDownloadDaemon(
         self.load_config()
         self.__init_download_station__()
 
+    def is_authorized(self, event, from_channel_post=False):
+        """Solo el propietario maneja el bot. En el canal también valen sus publicaciones, que
+        no llevan usuario (solo publican los administradores), y los administradores anónimos."""
+        if self.owner_id is not None and event.sender_id == self.owner_id:
+            return True
+        if event.is_private:
+            return False
+        if self.owner_id is None:
+            return True
+        return from_channel_post or event.sender_id == event.chat_id
+
     async def send_hello_message(self, version, client_ref, peer_channel):
         """Envía el mensaje de bienvenida y el menú interactivo al canal configurado."""
         logger.debug("send_hello_message() llamado con peer_channel=%s", peer_channel)
@@ -299,6 +310,10 @@ class TelegramDownloadDaemon(
                 if sender and getattr(sender, 'bot', False) and sender.id == (await client.get_me()).id:
                     return
 
+                if not self.is_authorized(event, from_channel_post=bool(event.message.post)):
+                    logger.warning("🚫 Mensaje ignorado: usuario %s (chat %s) no autorizado", event.sender_id, chat_id)
+                    return
+
                 # Interceptar mensajes de login en privado
                 if event.is_private and event.sender_id in self.login_wizard_state:
                     if self.owner_id is None or event.sender_id == self.owner_id:
@@ -309,8 +324,6 @@ class TelegramDownloadDaemon(
                 try:
                     # Reenvíos
                     if event.message and event.message.forward:
-                        if hasattr(self, 'refresh_sticky_menu'):
-                            await self.refresh_sticky_menu(event.chat_id)
                         try:
                             fwd_from = event.message.fwd_from
                             if fwd_from.from_id is None or not hasattr(fwd_from.from_id, 'channel_id'):
@@ -366,7 +379,7 @@ class TelegramDownloadDaemon(
                                                           queue=queue)
                         except Exception as e:
                             logger.error("Error procesando mensaje reenviado: %s", e, exc_info=True)
-                            await self.log_reply(event, f"Error procesando mensaje reenviado: {str(e)}")
+                            await self.notice(None, f"Error procesando mensaje reenviado: {str(e)}")
                         return
 
                     # Asistente de Download Station y enlaces magnet
@@ -396,6 +409,10 @@ class TelegramDownloadDaemon(
 
             @client.on(events.CallbackQuery())
             async def callback_handler(event):
+                if not self.is_authorized(event):
+                    logger.warning("🚫 Botón ignorado: usuario %s (chat %s) no autorizado", event.sender_id, event.chat_id)
+                    await event.answer("❌ Solo el propietario puede manejar el bot.", alert=True)
+                    return
                 await self.handle_callback_query(event, queue=queue, client=client)
 
             async def start_app():

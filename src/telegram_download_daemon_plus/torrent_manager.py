@@ -61,7 +61,7 @@ class TorrentManagerMixin:
                 with open(source, 'rb') as f:
                     await self.ds_add_torrent(filename, f.read())
                 os.remove(source)
-                await self.log_reply(reply_msg, f"🧲 **Torrent enviado a Download Station**\n📄 `{filename}`")
+                await self.notice(reply_msg, f"🧲 **Torrent enviado a Download Station**\n📄 `{filename}`")
                 self.register_completed_download(link, filename, getattr(reply_msg, 'id', None), origin_msg_id)
                 self.add_history('downloaded', filename, size=size, path="Download Station")
                 return
@@ -78,6 +78,6 @@ class TorrentManagerMixin:
             raise Exception(f"PERMANENT:no he podido dejar el .torrent en la carpeta de torrents ({e})")
 
         note = f"\n_Download Station falló ({ds_error}), así que lo he dejado en la carpeta._" if ds_error else ""
-        await self.log_reply(reply_msg, f"🧲 **Torrent enviado a la carpeta vigilada**\n📄 `{filename}`{note}")
+        await self.notice(reply_msg, f"🧲 **Torrent enviado a la carpeta vigilada**\n📄 `{filename}`{note}")
         self.register_completed_download(link, filename, getattr(reply_msg, 'id', None), origin_msg_id)
         self.add_history('downloaded', filename, size=size, path=path)

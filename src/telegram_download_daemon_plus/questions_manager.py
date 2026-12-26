@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import zlib
 
 from telethon import Button
 
@@ -69,6 +70,15 @@ def episode_for_link(text, filename):
     return (info['season'], info['episode']) if info else None
 
 
+SHORTCUT_QUIET = 3      # espera antes de actualizar el atajo en el resto de preguntas
+SHORTCUT_PACE = 3       # y entre una y otra: tus botones van primero
+
+
+def hint_code(hint):
+    """Identifica la serie que enseña un botón «como el anterior»."""
+    return f"{zlib.crc32(repr((hint['name'], hint['season'], hint.get('id'))).encode()):x}"
+
+
 class QuestionsManagerMixin:
 
     def __init_questions_manager__(self):
@@ -78,6 +88,7 @@ class QuestionsManagerMixin:
         self.last_series_hint = None    # {'name':…, 'season':…}
         self.pending_link = None        # enlace pegado a la espera de elegir archivo
         self.questions_file = os.path.join(os.path.dirname(self.config_file), "questions.json")
+        self._shortcut_task = None
         self._question_runtime = {}     # clave -> {'notify_msg', 'base_text'} (solo en memoria)
         try:
             with open(self.questions_file, 'r', encoding='utf-8') as f:
@@ -133,7 +144,7 @@ class QuestionsManagerMixin:
         hint = self.last_series_hint
         ep = number_in_name(q['filename'])
         if hint and ep:
-            rows.append([Button.inline(f"📺 {hint['name']} T{hint['season']} · cap {ep}", data=f"q_same_{i}")])
+            rows.append([Button.inline(f"📺 {hint['name']} T{hint['season']} · cap {ep}", data=f"q_same{hint_code(hint)}_{i}")])
         rows.append([Button.inline("⏭️ No renombrar", data=f"q_skip_{i}")])
         return rows
 
@@ -205,6 +216,14 @@ class QuestionsManagerMixin:
                 await event.answer("Hecho" if action != 'rep' else "Reemplazando…")
                 await self._answer_replace(event, key, q, action)
             return True
+        if action.startswith('same'):
+            # El botón puede ser de una serie anterior a la última respuesta: no se adivina
+            code, action = action[4:], 'same'
+            hint = self.last_series_hint
+            if not hint or (code and code != hint_code(hint)):
+                await event.answer("Ese atajo era de otra serie. Lo actualizo: vuelve a pulsar.", alert=True)
+                await self._edit_question(q, "", self._question_buttons(q))
+                return True
         if action == 'series':
             self.awaiting_input = {'key': key, 'type': 'series'}
             ep = number_in_name(q['filename'])
@@ -416,11 +435,29 @@ class QuestionsManagerMixin:
             await self._edit_question(q, f"\n\n✅ **Entendido:** {self.describe_answer(answer)}\n"
                                          f"_Lo colocaré cuando termine la descarga._",
                                       [[Button.inline("✏️ Cambiar", data=f"q_back_{q['id']}")]])
-        # el atajo «como el anterior» aparece en las preguntas que aún esperan
-        for other in self.media_questions.values():
-            if (other is not q and other['answer'] is None and other.get('msg_id') and answer['type'] == 'series'
-                    and other.get('kind') != 'replace'):
-                await self._edit_question(other, "", self._question_buttons(other))
+        if answer['type'] == 'series':
+            self._schedule_shortcuts()
+
+    def _schedule_shortcuts(self):
+        """El atajo «como el anterior» aparece en las preguntas que aún esperan. En segundo plano,
+        y volviendo a empezar con cada respuesta: así no retrasa la siguiente."""
+        if self._shortcut_task and not self._shortcut_task.done():
+            self._shortcut_task.cancel()
+        self._shortcut_task = asyncio.create_task(self._refresh_shortcuts())
+
+    async def _refresh_shortcuts(self):
+        await asyncio.sleep(SHORTCUT_QUIET)
+        code = hint_code(self.last_series_hint)
+        for key, q in list(self.media_questions.items()):
+            if (self.media_questions.get(key) is not q or q['answer'] is not None or not q.get('msg_id')
+                    or q.get('kind') == 'replace' or q.get('shortcut') == code
+                    or number_in_name(q['filename']) is None):
+                continue
+            if (self.awaiting_input or {}).get('key') == key:
+                continue    # está esperando que escribas: no se le quita el texto
+            await self._edit_question(q, "", self._question_buttons(q))
+            q['shortcut'] = code
+            await asyncio.sleep(SHORTCUT_PACE)
 
     def open_questions(self):
         return [q for q in self.media_questions.values() if q.get('answer') is None]

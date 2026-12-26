@@ -11,7 +11,7 @@ import subprocess
 import time
 from shutil import move
 from humanize import naturalsize
-from telethon.errors import FloodWaitError
+from telethon.errors import ChannelInvalidError, ChannelPrivateError, FloodWaitError
 from .download_media import DownloadMedia
 from .utils import TELEGRAM_DAEMON_TEMP_SUFFIX, get_file_emoji
 
@@ -60,6 +60,23 @@ class DownloadEngineMixin:
             except Exception as e:
                 logger.warning("Error eliminando %s: %s", f, e)
         return f"🧹 Archivos temporales limpiados: {removed} en {self.temp_folder}"
+
+    async def resolve_message(self, item):
+        """Mensaje original o, si el bot no tiene acceso a ese canal, el reenviado."""
+        direct = item.get('direct_message')
+        if self.download_client is not self.client or not getattr(direct, 'media', None):
+            direct = None
+        try:
+            message = await self.get_media_message(item['download_media'])
+        except (ChannelPrivateError, ChannelInvalidError, ValueError) as e:
+            # ValueError: Telethon no conoce el canal
+            if direct is None or is_transient_error(e):
+                raise
+            logger.info("Sin acceso al mensaje original (%s): uso el reenviado", type(e).__name__)
+            message = None
+        if not message and direct is not None:
+            message = await self.get_media_message(direct)
+        return message
 
     async def get_media_message(self, message_media):
         """Obtiene el mensaje con media verificando duplicados."""
@@ -115,21 +132,14 @@ class DownloadEngineMixin:
 
         self.active_and_queued_links.add(link)
 
-        if not self.individual_progress_messages:
-            reply_msg = await event.reply(
-                "✅ {item} agregado correctamente a la cola".format(item=new_download_media.get_link())
-            )
-            async def _delete_temp_message():
-                await asyncio.sleep(5)
-                try:
-                    await reply_msg.delete()
-                except Exception:
-                    pass
-            asyncio.create_task(_delete_temp_message())
-        else:
-            reply_msg = await event.reply(
-                "{item} agregado a la cola".format(item=new_download_media.get_link())
-            )
+        # Sin progreso individual no hay mensaje por archivo: la confirmación es el panel, una
+        # vez por tanda. Si Telegram no deja confirmar, el archivo se encola igualmente.
+        reply_msg = None
+        if self.individual_progress_messages:
+            try:
+                reply_msg = await event.reply(f"{link} agregado a la cola")
+            except Exception as e:
+                logger.warning("No se pudo confirmar %s: %s", link, e)
 
         if queue_ref:
             await queue_ref.put(dict(
@@ -159,8 +169,7 @@ class DownloadEngineMixin:
             except Exception as e:
                 logger.debug("No se pudo preguntar por %s: %s", resolved_filename, e)
 
-        if hasattr(self, 'refresh_sticky_menu'):
-            await self.refresh_sticky_menu(event.chat_id)
+        self.schedule_panel_refresh(event.chat_id)
 
     async def cancel_all_downloads(self, queue, client):
         """Cancela todas las descargas, vacía la cola, limpia temp y mensajes."""
@@ -378,9 +387,9 @@ class DownloadEngineMixin:
             done = 0
         logger.warning("Aplazo %s hasta las %s: %s", item.get('filename'), when, error)
         try:
-            await self.log_reply(reply_msg, f"⏳ **Telegram está fallando.** Lo reintento solo a las {when}\n"
-                                            f"📄 `{item.get('filename')}`\n"
-                                            f"_Llevo {naturalsize(done)} y sigo desde ahí._")
+            await self.notice(reply_msg, f"⏳ **Telegram está fallando.** Lo reintento solo a las {when}\n"
+                                         f"📄 `{item.get('filename')}`\n"
+                                         f"_Llevo {naturalsize(done)} y sigo desde ahí._")
         except Exception:
             pass
 
@@ -432,12 +441,7 @@ class DownloadEngineMixin:
                 reply_msg = item['reply_msg']
                 item.setdefault('started_at', time.time())
 
-                message = await self.get_media_message(download_item)
-
-                if not message and self.download_client == self.client and 'direct_message' in item and item.get('direct_message'):
-                    if hasattr(item['direct_message'], 'media') and item['direct_message'].media:
-                        message = item['direct_message']
-                        logger.debug("Usando mensaje directo del reenvío como fallback")
+                message = await self.resolve_message(item)
 
                 if not message or not hasattr(message, 'media') or not message.media:
                     raise Exception(f"No se pudo obtener el mensaje con media para {download_item.get_link()}")
@@ -494,7 +498,7 @@ class DownloadEngineMixin:
                 if link in self.cancelled_links:
                     raise Exception("CANCELLED")
 
-                if reply_msg is None:
+                if reply_msg is None and self.individual_progress_messages:
                     try:
                         reply_msg = await client.send_message(
                             peer_channel,
@@ -648,7 +652,7 @@ class DownloadEngineMixin:
                 if str(e).startswith("DUPLICATE_IGNORED:"):
                     ignored_filename = str(e).split(":", 1)[1]
                     msg = f"⏭️ {ignored_filename} ya existe. Ignorándolo (política: ignore)."
-                    await self.log_reply(reply_msg, msg)
+                    await self.notice(reply_msg, msg)
                     logger.debug("Worker %s - %s", worker_id, msg)
                     link = item['download_media'].get_link()
                     if link in self.active_and_queued_links:
@@ -658,7 +662,7 @@ class DownloadEngineMixin:
 
                 if str(e) == "NOT_DOWNLOADABLE":
                     msg = "❌ Ese archivo no es descargable. Intenta enviarlo como archivo adjunto."
-                    await self.log_reply(reply_msg, msg)
+                    await self.notice(reply_msg, msg)
                     logger.debug("Worker %s - %s", worker_id, msg)
                     link = item['download_media'].get_link()
                     if link in self.active_and_queued_links:
@@ -669,7 +673,7 @@ class DownloadEngineMixin:
                 if str(e).startswith("PERMANENT:"):
                     perm_reason = str(e).split(":", 1)[1].strip()
                     msg = f"❌ Error permanente: {perm_reason}"
-                    await self.log_reply(reply_msg, msg)
+                    await self.notice(reply_msg, msg)
                     logger.error("Worker %s - %s", worker_id, msg)
                     link = item['download_media'].get_link()
                     if link in self.active_and_queued_links:
@@ -699,8 +703,9 @@ class DownloadEngineMixin:
                         await asyncio.sleep(wait)
                         await queue.put(item)
                     else:
-                        final_error_msg = f"La descarga de {download_item.get_link()} ha fallado tras {self.max_retries} intentos."
-                        await self.log_reply(reply_msg, final_error_msg)
+                        final_error_msg = (f"❌ La descarga de {download_item.get_link()} ha fallado tras "
+                                           f"{self.max_retries} intentos: {str(e)[:200]}")
+                        await self.notice(reply_msg, final_error_msg)
                         logger.error("Worker %s - %s", worker_id, final_error_msg)
                         if hasattr(self, 'add_history'):
                             self.add_history('failed', item.get('filename') or download_item.get_link(),

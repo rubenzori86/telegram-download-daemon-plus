@@ -179,7 +179,7 @@ class QuestionsManagerMixin:
                 name = item.get('filename')
                 caption = None
                 if not name or name == "unknown":
-                    msg = await dm.get_message(self.download_client)
+                    msg = await self.resolve_message(item)
                     if not msg or not msg.media:
                         continue
                     name = self.get_filename(msg)

@@ -2,17 +2,23 @@
 
 Aquí se anotan los cambios de cada versión.
 
-## [Sin publicar]
+## [1.7.1] - 2026-12-27
 
 ### Corregido
 
 - **Solo el propietario:** cualquiera que escribiera al bot por privado podía descargar y usar los comandos. Ahora se ignoran los mensajes y los botones de quien no sea `TELEGRAM_DAEMON_OWNER_ID`, también dentro de un grupo. Sin ese ID, el bot no atiende chats privados.
-- **Reenvíos de canales privados:** si el bot no está en el canal de origen, usa el archivo reenviado en vez de fallar tras 3 intentos. Afectaba también a los `.torrent`.
+- **Reenvíos de canales privados:** si el bot no está en el canal de origen, usa el archivo reenviado en vez de fallar tras 3 intentos. Afectaba también a los `.torrent`. Vale también en modo híbrido, si tu cuenta no está en ese canal, y tras un reinicio con el archivo en cola.
+- **Limpiar chat** ya no borra los archivos reenviados que esperan en la cola.
 - **Archivos perdidos al enviar muchos:** si Telegram frenaba al bot al confirmar un archivo, no se encolaba y volver a enviarlo no servía de nada.
 - **Lentitud con varios archivos:** con el progreso individual apagado, cada archivo creaba igualmente un mensaje de progreso y lo editaba sin parar. Eso agotaba el límite de Telegram y los botones se quedaban esperando. Ahora el progreso se ve en el panel.
 - **Menú repetido:** se mueve una vez por tanda de archivos, no dos por archivo, y sin sonido. Los menús que no se pudieron borrar se reintentan.
 - **Errores invisibles:** sin progreso individual, los fallos de una descarga se escribían en un mensaje ya borrado. Ahora llegan como mensaje nuevo.
 - **Atajo «como el anterior»:** un botón antiguo podía asignar el archivo a una serie distinta de la que mostraba.
+
+### Para actualizar
+
+- Desde el bot: botón **Actualizar**.
+- Si usas el bot por privado, `TELEGRAM_DAEMON_OWNER_ID` tiene que llevar tu ID de usuario. Sin él, el bot solo atiende en el canal.
 
 ## [1.7.0] - 2026-12-24
 
@@ -136,6 +142,7 @@ Aquí se anotan los cambios de cada versión.
 
 - Los enlaces con vista previa de Telegram ya no se tratan como comandos.
 
+[1.7.1]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.7.1
 [1.7.0]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.7.0
 [1.6.3]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.6.3
 [1.6.2]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.6.2

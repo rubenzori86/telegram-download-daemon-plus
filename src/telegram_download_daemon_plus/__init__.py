@@ -361,6 +361,8 @@ class TelegramDownloadDaemon(
 
                                 has_media = bool(event.message and event.message.media)
                                 direct_msg = event.message if has_media else None
+                                chat = getattr(event.message.peer_id, 'channel_id', None)
+                                copy = (chat, event.message.id) if has_media and chat else None
 
                                 if self.download_client is not self.client:
                                     try:
@@ -375,6 +377,7 @@ class TelegramDownloadDaemon(
                                                           message_id=message_id,
                                                           destination=os.path.join('.', channel_title),
                                                           direct_message=direct_msg,
+                                                          copy=copy,
                                                           client=client,
                                                           queue=queue)
                         except Exception as e:

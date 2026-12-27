@@ -62,21 +62,35 @@ class DownloadEngineMixin:
         return f"🧹 Archivos temporales limpiados: {removed} en {self.temp_folder}"
 
     async def resolve_message(self, item):
-        """Mensaje original o, si el bot no tiene acceso a ese canal, el reenviado."""
-        direct = item.get('direct_message')
-        if self.download_client is not self.client or not getattr(direct, 'media', None):
-            direct = None
+        """Mensaje original o, si no hay acceso a ese canal, la copia reenviada al chat. La copia
+        se vuelve a pedir con el cliente que descarga: vale en modo híbrido y tras un reinicio."""
+        error = None
         try:
             message = await self.get_media_message(item['download_media'])
+            if message:
+                return message
         except (ChannelPrivateError, ChannelInvalidError, ValueError) as e:
             # ValueError: Telethon no conoce el canal
-            if direct is None or is_transient_error(e):
+            if is_transient_error(e):
                 raise
-            logger.info("Sin acceso al mensaje original (%s): uso el reenviado", type(e).__name__)
-            message = None
-        if not message and direct is not None:
-            message = await self.get_media_message(direct)
-        return message
+            error = e
+        if item.get('copy'):
+            try:
+                message = await self.get_media_message(DownloadMedia(*item['copy']))
+                if message:
+                    logger.info("Sin acceso al mensaje original (%s): uso el reenviado",
+                                type(error).__name__ if error else "no existe")
+                    return message
+            except (ChannelPrivateError, ChannelInvalidError, ValueError) as e:
+                if is_transient_error(e):
+                    raise
+                error = error or e
+        direct = item.get('direct_message')
+        if self.download_client is self.client and getattr(direct, 'media', None):
+            return await self.get_media_message(direct)
+        if error:
+            raise error
+        return None
 
     async def get_media_message(self, message_media):
         """Obtiene el mensaje con media verificando duplicados."""
@@ -103,7 +117,7 @@ class DownloadEngineMixin:
 
     async def queue_download(self, event, channel, message_id,
                              destination='.', direct_message=None,
-                             *, client=None, queue=None, save_fn=None):
+                             *, client=None, queue=None, save_fn=None, copy=None):
         """Encola una descarga nueva, pre-resuelve el nombre y persiste la cola."""
         client_ref = client or self.client
         queue_ref = queue or getattr(self, 'current_queue', None)
@@ -149,6 +163,7 @@ class DownloadEngineMixin:
                 retries=0,
                 filename=resolved_filename,
                 direct_message=direct_message,
+                copy=copy,
             ))
             logger.debug("Descarga agregada a la cola. Tamaño de cola: %s", queue_ref.qsize())
 

@@ -28,7 +28,8 @@ class QueueManagerMixin:
                         'channel': download_media.channel,
                         'message_id': download_media.message_id,
                         'destination': download_media.destination,
-                        'retries': retries
+                        'retries': retries,
+                        **({'copy': list(item['copy'])} if item.get('copy') else {})
                     })
                 elif isinstance(download_media, dict):
                     pending_data.append({
@@ -233,7 +234,8 @@ class QueueManagerMixin:
                         message_id=pending['message_id'],
                         destination=pending['destination']
                     )
-                    await queue.put(dict(event=None, download_media=download_media, reply_msg=None))
+                    await queue.put(dict(event=None, download_media=download_media, reply_msg=None,
+                                         copy=pending.get('copy')))
                     added_count += 1
                     print(f"✅ Descarga agregada: {download_media.get_link()}")
                 except Exception as e:
@@ -350,7 +352,8 @@ class QueueManagerMixin:
                     event=None, 
                     download_media=download_media, 
                     reply_msg=None, 
-                    retries=pending.get('retries', 0)
+                    retries=pending.get('retries', 0),
+                    copy=pending.get('copy')
                 ))
                 
                 added_count += 1

@@ -220,7 +220,8 @@ class MenuManagerMixin:
 
     # ---------- limpiar todo el chat ----------
     def _messages_to_keep(self):
-        """Panel, preguntas sin contestar y mensajes de progreso de descargas en marcha."""
+        """Panel, preguntas sin contestar y, de las descargas en marcha, su mensaje de progreso y el
+        archivo reenviado (puede ser la única copia a la que hay acceso)."""
         keep = {self.menu_message_id}
         for q in getattr(self, 'media_questions', {}).values():
             if q.get('msg_id'):
@@ -234,6 +235,8 @@ class MenuManagerMixin:
             msg = it.get('reply_msg')
             if getattr(msg, 'id', None):
                 keep.add(msg.id)
+            if it.get('copy'):
+                keep.add(it['copy'][1])
         keep.discard(None)
         return keep
 

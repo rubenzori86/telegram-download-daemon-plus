@@ -2,6 +2,12 @@
 
 Aquí se anotan los cambios de cada versión.
 
+## [Sin publicar]
+
+### Actualizado
+
+- pymediainfo 8.0.0.
+
 ## [1.7.1] - 2026-12-27
 
 ### Corregido

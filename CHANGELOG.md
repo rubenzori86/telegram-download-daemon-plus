@@ -2,7 +2,7 @@
 
 Aquí se anotan los cambios de cada versión.
 
-## [Sin publicar]
+## [1.7.2] - 2026-12-28
 
 ### Corregido
 
@@ -12,6 +12,10 @@ Aquí se anotan los cambios de cada versión.
 ### Actualizado
 
 - pymediainfo 8.0.0.
+
+### Para actualizar
+
+- Desde el bot: botón **Actualizar** (instala la librería nueva solo).
 
 ## [1.7.1] - 2026-12-27
 
@@ -153,6 +157,7 @@ Aquí se anotan los cambios de cada versión.
 
 - Los enlaces con vista previa de Telegram ya no se tratan como comandos.
 
+[1.7.2]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.7.2
 [1.7.1]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.7.1
 [1.7.0]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.7.0
 [1.6.3]: https://github.com/rubenzori86/telegram-download-daemon-plus/releases/tag/v1.6.3

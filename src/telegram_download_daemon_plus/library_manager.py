@@ -38,11 +38,14 @@ MOVIE_RE = re.compile(r'^(?P<title>.+?) \((?P<year>\d{4})\)(?: \[(?P<res>[^\]]+)
 EPISODE_RE = re.compile(r' - (?P<code>\d{2,3}x\d{2,4}) - ')
 
 
+def _plain(text):
+    text = unicodedata.normalize('NFKD', text or '')
+    return ''.join(c for c in text if not unicodedata.combining(c)).lower()
+
+
 def normalize(text):
     """Minúsculas, sin acentos ni signos: 'X-Men '97' -> 'xmen97'."""
-    text = unicodedata.normalize('NFKD', text or '')
-    text = ''.join(c for c in text if not unicodedata.combining(c))
-    return re.sub(r'[^a-z0-9]', '', text.lower())
+    return re.sub(r'[^a-z0-9]', '', _plain(text))
 
 
 def split_title_year(name):
@@ -110,6 +113,20 @@ def find_series(show_title, show_year):
     if len(by_name) == 1:
         return by_name[0]
     return None
+
+
+def series_in_name(filename):
+    """Series de la biblioteca cuyo título aparece entero en el nombre, la más larga primero:
+    'Dexter_Resurrección_S02E09.mkv' -> ['Dexter Resurrección', 'Dexter']."""
+    words = " " + " ".join(re.findall(r'[a-z0-9]+', _plain(os.path.splitext(filename)[0]))) + " "
+    found = set()
+    for _disk, _cat, cat_path in _category_dirs("Series"):
+        for folder in _listdir(cat_path):
+            title = split_title_year(folder)[0]
+            plain = " ".join(re.findall(r'[a-z0-9]+', _plain(title)))
+            if plain and not folder.startswith('@') and f" {plain} " in words:
+                found.add(title)
+    return sorted(found, key=len, reverse=True)
 
 
 def movie_exists(title, year, is_4k):

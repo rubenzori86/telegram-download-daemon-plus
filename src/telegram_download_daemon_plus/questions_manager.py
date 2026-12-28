@@ -15,6 +15,7 @@ import zlib
 
 from telethon import Button
 
+from . import library_manager as library
 from . import media_links
 from .rename_manager import VIDEO_EXTENSIONS, YEAR_RE, looks_like_episode, series_query
 
@@ -667,7 +668,8 @@ class QuestionsManagerMixin:
         from .ai_helper import ai_enabled, ask_ai
         if not ai_enabled():
             return None
-        ai = await asyncio.to_thread(ask_ai, filename, caption)
+        known = await asyncio.to_thread(library.series_in_name, filename)
+        ai = await asyncio.to_thread(ask_ai, filename, caption, known)
         if not ai:
             return None
         if ai['type'] == 'movie':
@@ -675,6 +677,10 @@ class QuestionsManagerMixin:
         ep = ai.get('episode') or number_in_name(filename)
         if not ep:
             return None
+        # La IA acorta títulos: si dice «Dexter» y el nombre lleva «Dexter Resurrección», que está
+        # en la biblioteca, es esa
+        if known and library.normalize(ai['title']) in library.normalize(known[0]):
+            ai['title'] = known[0]
         return {'type': 'series', 'name': ai['title'], 'season': ai.get('season') or 1, 'episode': ep,
                 'confidence': ai.get('confidence') or 0}
 

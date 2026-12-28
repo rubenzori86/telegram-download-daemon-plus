@@ -47,12 +47,13 @@ SERIES_FORMAT = GENRE_PREFIX + (
 )
 
 # S01E02, 1x02, Temporada 1, Cap.102 / Capitulo 102, Episodio 3
+# Sin \b: para él «_» es una letra y no vería el capítulo en «Serie_S01E02_Título»
 EPISODE_PATTERNS = [
-    re.compile(r'(?i)\bS\d{1,2}[ ._-]?E\d{1,3}\b'),
+    re.compile(r'(?i)(?<![^\W_])S\d{1,2}[ ._-]?E\d{1,3}(?![^\W_])'),
     re.compile(r'(?i)(?<![0-9a-z])\d{1,2}x\d{2,3}(?![0-9])'),
-    re.compile(r'(?i)\btemporada[ ._-]?\d+'),
-    re.compile(r'(?i)\bcap(?:itulo|ítulo)?[ ._-]*\d{3,4}\b'),
-    re.compile(r'(?i)\bepisodio[ ._-]?\d+'),
+    re.compile(r'(?i)(?<![^\W_])temporada[ ._-]?\d+'),
+    re.compile(r'(?i)(?<![^\W_])cap(?:itulo|ítulo)?[ ._-]*\d{3,4}(?![^\W_])'),
+    re.compile(r'(?i)(?<![^\W_])episodio[ ._-]?\d+'),
 ]
 
 MOVE_RE = re.compile(r'^\[(?:MOVE|RENAME)\] from \[(?P<src>.+)\] to \[(?P<dst>.+)\]$', re.M)

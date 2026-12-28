@@ -4,6 +4,11 @@ Aquí se anotan los cambios de cada versión.
 
 ## [Sin publicar]
 
+### Corregido
+
+- **Capítulos con guiones bajos:** `Serie_S02E09_Título.mkv` ya se reconoce solo. Antes el bot preguntaba qué era y se quedaba sin colocar.
+- **Sugerencia de la IA:** si el nombre lleva el título completo de una serie de tu biblioteca, propone esa y no otra de nombre más corto («Dexter Resurrección», no «Dexter»).
+
 ### Actualizado
 
 - pymediainfo 8.0.0.
